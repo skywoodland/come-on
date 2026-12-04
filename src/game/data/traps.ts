@@ -74,7 +74,7 @@ export const TRAPS: Record<TrapId, TrapDef> = {
   },
   coil: {
     id: "coil", name: "전기 코일", role: "detonate", zones: ["WALL", "FLOOR"], cost: 2, rarity: "common",
-    cooldown: 3, triggerRadius: 80, radius: 80, damage: 20,
+    cooldown: 2, triggerRadius: 80, radius: 80, damage: 20,
     summary: "반경 80 안 1명 방전 20 (전기)",
   },
   flameTurret: {

@@ -3,13 +3,18 @@
 import { useEffect, useState } from "react";
 import { useGame, type Scene } from "@/store/game";
 import TitleScene from "./scenes/TitleScene";
-import BuildScene from "./scenes/BuildScene";
+import StratumScene from "./scenes/StratumScene";
+import RunResultScene from "./scenes/RunResultScene";
 
 const FADE_MS = 200;
 
+/** BUILD·WAVE·REWARD 는 같은 맵 화면(Pixi 스테이지 유지) 위의 상태 전환이라 페이드하지 않는다 */
+const STRATUM: Scene[] = ["BUILD", "WAVE", "REWARD"];
+const group = (s: Scene): Scene => (STRATUM.includes(s) ? "BUILD" : s);
+
 /** 전역 씬 머신. 씬 전환 0.2초 페이드 (SPEC §1.3) */
 export default function SceneRouter() {
-  const scene = useGame((s) => s.scene);
+  const scene = useGame((s) => group(s.scene));
   const [shown, setShown] = useState<Scene>(scene);
   const [visible, setVisible] = useState(true);
 
@@ -31,8 +36,9 @@ export default function SceneRouter() {
   return (
     <div className="absolute inset-0 transition-opacity ease-out" style={{ opacity: visible ? 1 : 0, transitionDuration: `${FADE_MS}ms` }}>
       {shown === "TITLE" && <TitleScene />}
-      {shown === "BUILD" && <BuildScene />}
-      {shown !== "TITLE" && shown !== "BUILD" && (
+      {shown === "BUILD" && <StratumScene />}
+      {shown === "RUN_RESULT" && <RunResultScene />}
+      {shown === "SHOP" && (
         <div className="flex h-full items-center justify-center text-white/60">{shown} — 준비 중</div>
       )}
     </div>

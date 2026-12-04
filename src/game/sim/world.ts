@@ -3,7 +3,7 @@
  */
 import { normalize, type Vec2 } from "@/lib/geometry";
 import { TRAPS } from "@/game/data/traps";
-import { ADVENTURER_RADIUS, ADVENTURERS, MONSTERS } from "@/game/data/units";
+import { ADVENTURER_RADIUS, ADVENTURERS, GOLD, MONSTERS } from "@/game/data/units";
 import { buildMap, project } from "./nav";
 import { hashSeed } from "./rng";
 import type {
@@ -42,6 +42,8 @@ export function createWorld(mapDef: MapDef, seed: number | string): World {
     events: [],
     nextId: 1,
     reactionDepth: 0,
+    gold: 0,
+    powerCooldown: 0,
   };
 }
 
@@ -59,6 +61,7 @@ export function placeTrap(world: World, type: TrapId, pos: Vec2, facing: Vec2 = 
     active: 0,
     spent: false,
     fuse: -1,
+    disarmed: false,
   };
   world.traps.push(trap);
   // 구덩이는 함정이자 상시 지형
@@ -92,6 +95,7 @@ export interface SpawnOptions {
   traits?: AdventurerTrait[];
   isBoss?: boolean;
   hpScale?: number;
+  atkScale?: number;
 }
 
 export function spawnAdventurer(world: World, type: AdventurerId, pos: Vec2, opts: SpawnOptions = {}): Adventurer {
@@ -109,7 +113,7 @@ export function spawnAdventurer(world: World, type: AdventurerId, pos: Vec2, opt
     radius: ADVENTURER_RADIUS,
     hp,
     maxHp: hp,
-    atk: def.atk,
+    atk: Math.round(def.atk * (opts.atkScale ?? 1)),
     speed: def.speed,
     traits,
     isBoss: opts.isBoss ?? false,
@@ -121,6 +125,10 @@ export function spawnAdventurer(world: World, type: AdventurerId, pos: Vec2, opt
     pull: null,
     engagedWith: null,
     attackTimer: 0,
+    abilityTimer: def.abilityDelay ?? 0,
+    disarmUsed: false,
+    disarming: null,
+    bounty: opts.isBoss ? GOLD.boss : traits.length > 0 ? GOLD.trait : GOLD.normal,
     alive: true,
     leaked: false,
   };

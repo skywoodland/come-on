@@ -4,4 +4,5 @@ export * from "./world";
 export * from "./tick";
 export * from "./rng";
 export * from "./nav";
+export * from "./wave";
 export { dealDamage, applyStatus, hasStatus, isDisabled } from "./reactions";
