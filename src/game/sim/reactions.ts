@@ -7,6 +7,7 @@
  */
 import { distance, type Vec2 } from "@/lib/geometry";
 import { TUNING } from "@/game/data/reactions";
+import { COMMANDER } from "@/game/data/units";
 import { addTerrain, emit, liveAdventurers } from "./world";
 import type { Adventurer, DamageKind, ReactionId, StatusKind, Terrain, World } from "./types";
 import { DISABLE_STATUSES } from "./types";
@@ -134,6 +135,10 @@ export function dealDamage(
 
 function applyRaw(world: World, a: Adventurer, amount: number, kind: DamageKind, source: string, silent = false): number {
   if (!a.alive) return 0;
+  // 기사단장 오라: 주변 아군 받는 피해 -20%
+  if (!a.isBoss && world.adventurers.some((b) => b.isBoss && b.alive && !b.leaked && distance(b.pos, a.pos) <= COMMANDER.auraRadius)) {
+    amount *= 1 - COMMANDER.auraReduce;
+  }
   const dealt = Math.min(a.hp, amount);
   a.hp -= amount;
   if (!silent) emit(world, { t: world.tick, type: "damage", target: a.id, amount: Math.round(amount * 10) / 10, kind, source });
@@ -148,6 +153,8 @@ export function kill(world: World, a: Adventurer, cause: string): void {
   a.forced = null;
   a.pull = null;
   a.engagedWith = null;
+  // 처치 골드: 연쇄 N이면 +5% × N (SPEC §4.3)
+  world.gold += a.bounty * (1 + TUNING.chain.goldPerStep * world.chain.count);
   emit(world, { t: world.tick, type: "death", target: a.id, cause });
 }
 

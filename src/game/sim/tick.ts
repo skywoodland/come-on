@@ -14,6 +14,9 @@ import { keepInside, separate, startForced, stepForced, stepPull } from "./physi
 import { applyStatus, crowdExplosion, dealDamage, hasStatus, igniteOverlapping } from "./reactions";
 import { addTerrain, DT, emit } from "./world";
 import type { Adventurer, StatusKind, Trap, World } from "./types";
+import { DISABLE_STATUSES } from "./types";
+import { COMMANDER } from "@/game/data/units";
+import { WATER_LORD } from "@/game/data/owners";
 
 export function inCone(origin: Vec2, facing: Vec2, range: number, halfAngleDeg: number, p: Vec2, pad = 0): boolean {
   const dx = p.x - origin.x;
@@ -56,6 +59,7 @@ function stepTrap(world: World, trap: Trap, dt: number): void {
   const def = TRAPS[trap.type];
   trap.cooldown = Math.max(0, trap.cooldown - dt);
   trap.active = Math.max(0, trap.active - dt);
+  if (trap.disarmed) return;
   const advs = live(world);
   const ready = trap.cooldown <= 0;
 
@@ -222,7 +226,9 @@ function tickStatuses(world: World, dt: number): void {
     if (hasStatus(a, "poison")) dealDamage(world, a, TUNING.poisonDps * dt, "poison", "독", { silent: true, raw: true });
     if (hasStatus(a, "burn")) dealDamage(world, a, TUNING.burnDps * dt, "fire", "화상", { silent: true, raw: true });
     for (const k of Object.keys(a.status) as StatusKind[]) {
-      const v = (a.status[k] ?? 0) - dt;
+      // 기사단장: 정지 지속 2배 (절반 속도로 감소)
+      const decay = a.isBoss && DISABLE_STATUSES.includes(k) ? dt / COMMANDER.stopScale : dt;
+      const v = (a.status[k] ?? 0) - decay;
       if (v <= 0) delete a.status[k];
       else a.status[k] = v;
     }
@@ -234,6 +240,8 @@ export function step(world: World): void {
   const dt = DT;
   world.tick++;
   world.time = world.tick * dt;
+
+  world.powerCooldown = Math.max(0, world.powerCooldown - dt);
 
   if (world.chain.timer > 0) {
     world.chain.timer = Math.max(0, world.chain.timer - dt);
@@ -263,6 +271,16 @@ export function step(world: World): void {
 
   for (const t of world.terrain) if (t.remaining !== Infinity) t.remaining -= dt;
   world.terrain = world.terrain.filter((t) => t.remaining > 0);
+}
+
+/** 주인 권능: 폭우 — 지정 지점에 물웅덩이. 쿨다운 중이면 false */
+export function castPower(world: World, pos: Vec2): boolean {
+  if (world.powerCooldown > 0) return false;
+  const p = WATER_LORD.power;
+  addTerrain(world, "water", pos, p.radius, p.duration);
+  world.powerCooldown = p.cooldown;
+  emit(world, { t: world.tick, type: "power", pos: { ...pos } });
+  return true;
 }
 
 /** n초 진행 (조기 종료 조건 선택) */

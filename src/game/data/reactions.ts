@@ -56,7 +56,7 @@ export const TUNING = {
 
   /** 밀집 보너스: 폭발형 함정이 한 번에 맞힌 적 1명당 +15% (최대 +120%) — 첫 1명은 기준 */
   crowd: { perTarget: 0.15, max: 1.2 },
-  chain: { window: 1.5, perStep: 0.1, max: 1 },
+  chain: { window: 1.5, perStep: 0.1, max: 1, goldPerStep: 0.05 },
 
   /** 강제 이동 속도 px/s */
   pushSpeed: 420,

@@ -60,7 +60,10 @@ export type TrapId =
 
 export type MonsterId = "slime" | "ogre" | "spider" | "goblinArsonist" | "iceSpirit" | "imp";
 
-export type AdventurerId = "warrior" | "archer" | "priest" | "rogue" | "knight" | "mage";
+/** 배치 가능한 조각 = 함정 + 몬스터 */
+export type PieceId = TrapId | MonsterId;
+
+export type AdventurerId = "warrior" | "archer" | "priest" | "rogue" | "knight" | "mage" | "commander";
 
 export type AdventurerTrait = "greedy" | "coward" | "waterproof" | "fireproof" | "sturdy";
 
@@ -96,6 +99,13 @@ export interface Adventurer {
   pull: { center: Vec2; speed: number } | null;
   engagedWith: number | null; // 저지한 몬스터 id
   attackTimer: number;
+  /** 사제 회복·도적 해체 등 특수 행동 타이머 */
+  abilityTimer: number;
+  /** 도적: 이번 웨이브 해체를 이미 썼는지 / 해체 중인 함정 */
+  disarmUsed: boolean;
+  disarming: { trap: number; left: number } | null;
+  /** 처치 골드 (연쇄 보너스 전) */
+  bounty: number;
   alive: boolean;
   leaked: boolean;
 }
@@ -131,6 +141,8 @@ export interface Trap {
   spent: boolean;
   /** 지뢰 신관 남은 시간 (-1 = 대기) */
   fuse: number;
+  /** 도적에게 해체됨 (이번 웨이브 동안 작동 안 함) */
+  disarmed: boolean;
 }
 
 export type TerrainKind = "water" | "oil" | "poisonCloud" | "steam" | "pit";
@@ -178,7 +190,11 @@ export type SimEvent =
   | { t: number; type: "death"; target: number; cause: string }
   | { t: number; type: "leak"; target: number; coreDamage: number }
   | { t: number; type: "trap"; trap: number; trapType: TrapId; note?: string }
-  | { t: number; type: "status"; target: number; status: StatusKind; source: string };
+  | { t: number; type: "status"; target: number; status: StatusKind; source: string }
+  | { t: number; type: "heal"; source: number; targets: number[]; cleansed: number }
+  | { t: number; type: "shot"; from: number; to: number; kind: "arrow" }
+  | { t: number; type: "power"; pos: Vec2 }
+  | { t: number; type: "monsterDeath"; target: number };
 
 export interface ChainState {
   count: number;
@@ -202,4 +218,8 @@ export interface World {
   nextId: number;
   /** 지금 처리 중인 반응 연쇄 깊이 (반응이 반응을 부를 때 무한 재귀 방지) */
   reactionDepth: number;
+  /** 이번 웨이브에서 번 골드 (처치 × 연쇄 보너스) */
+  gold: number;
+  /** 주인 권능 남은 쿨다운 초 */
+  powerCooldown: number;
 }

@@ -2,11 +2,12 @@
  * 모험가·몬스터 AI (SPEC §5.3, §7).
  * - 모험가: 중심선을 따라 코어로 걷고, 보이는 구덩이는 차선을 바꿔 돌아간다. 저지당하면 저지한 몬스터를 친다.
  * - 몬스터: 사거리 안 모험가를 붙잡아 저지하고 공격. 오우거 강타·거미줄·슬라임 물 튀김.
- * 뼈대 단계: 원거리 공격·사제 회복·도적 해체·특성(탐욕·겁쟁이)·독구름/불타는 장판 회피는 아직 없다 (docs/PROGRESS.md).
+ * - 궁수 원거리 사격, 사제 회복·정화, 도적 해체.
+ * 아직 없음: 특성(탐욕·겁쟁이)·독구름/불타는 장판 회피 (docs/PROGRESS.md).
  */
 import { distance } from "@/lib/geometry";
 import { TUNING } from "@/game/data/reactions";
-import { OGRE_SLAM_DISTANCE, OGRE_SLAM_EVERY, SPIDER_WEB } from "@/game/data/units";
+import { ADVENTURERS, OGRE_SLAM_DISTANCE, OGRE_SLAM_EVERY, PRIEST, RANGED_INTERVAL, ROGUE, SPIDER_WEB } from "@/game/data/units";
 import { floorPoint, project } from "./nav";
 import { startForced } from "./physics";
 import { applyStatus, dealDamage, hasStatus, isDisabled } from "./reactions";
@@ -40,9 +41,89 @@ function laneAvoidingPits(world: World, a: Adventurer): number {
   return Math.max(-half, Math.min(half, lane));
 }
 
+function inSteam(world: World, p: { x: number; y: number }): boolean {
+  return world.terrain.some((t) => t.kind === "steam" && t.remaining > 0 && distance(t.pos, p) <= t.radius);
+}
+
+/** 사제: 주변 회복 + 상태 1개 정화 (젖음·기름 우선) */
+function priestPulse(world: World, a: Adventurer): void {
+  const allies = world.adventurers.filter((o) => o.alive && !o.leaked && distance(o.pos, a.pos) <= PRIEST.radius);
+  let cleansed = 0;
+  for (const o of allies) {
+    o.hp = Math.min(o.maxHp, o.hp + PRIEST.heal);
+    for (const s of PRIEST.cleanseOrder) {
+      if (hasStatus(o, s)) {
+        delete o.status[s];
+        cleansed++;
+        break;
+      }
+    }
+  }
+  emit(world, { t: world.tick, type: "heal", source: a.id, targets: allies.map((o) => o.id), cleansed });
+}
+
+/** 도적: 손닿는 매복형 함정 해체 시작 (웨이브당 1회) */
+function rogueLookForTrap(world: World, a: Adventurer): boolean {
+  if (a.disarmUsed) return false;
+  const targets: readonly string[] = ROGUE.targets;
+  const trap = world.traps.find(
+    (t) => targets.includes(t.type) && !t.disarmed && !t.spent && t.fuse < 0 && distance(t.pos, a.pos) <= ROGUE.reach,
+  );
+  if (!trap) return false;
+  a.disarmUsed = true;
+  a.disarming = { trap: trap.id, left: ROGUE.time };
+  emit(world, { t: world.tick, type: "trap", trap: trap.id, trapType: trap.type, note: "해체 시도" });
+  return true;
+}
+
 export function stepAdventurer(world: World, a: Adventurer, dt: number): void {
   a.attackTimer = Math.max(0, a.attackTimer - dt);
-  if (a.forced || a.pull || isDisabled(a)) return;
+  a.abilityTimer = Math.max(0, a.abilityTimer - dt);
+  if (a.forced || a.pull || isDisabled(a)) {
+    a.disarming = null; // 끊기면 해체 실패 (기회는 이미 씀)
+    return;
+  }
+
+  // 사제 회복·정화
+  if (a.type === "priest" && a.abilityTimer <= 0) {
+    a.abilityTimer = PRIEST.interval;
+    priestPulse(world, a);
+  }
+
+  // 도적 해체 중: 제자리
+  if (a.disarming) {
+    a.disarming.left -= dt;
+    if (a.disarming.left <= 0) {
+      const trap = world.traps.find((t) => t.id === a.disarming!.trap);
+      a.disarming = null;
+      if (trap && !trap.spent && trap.fuse < 0) {
+        trap.disarmed = true;
+        emit(world, { t: world.tick, type: "trap", trap: trap.id, trapType: trap.type, note: "해체됨" });
+      }
+    }
+    return;
+  }
+  if (a.type === "rogue" && a.engagedWith === null && rogueLookForTrap(world, a)) return;
+
+  // 원거리: 걸으면서 사거리 안 몬스터 사격 (증기 안에서는 불가)
+  const range = ADVENTURERS[a.type].range;
+  if (range && a.engagedWith === null && a.attackTimer <= 0 && !inSteam(world, a.pos)) {
+    let best: Monster | undefined;
+    let bestD = range;
+    for (const m of world.monsters) {
+      if (!m.alive) continue;
+      const d = distance(m.pos, a.pos);
+      if (d <= bestD) {
+        best = m;
+        bestD = d;
+      }
+    }
+    if (best) {
+      a.attackTimer = RANGED_INTERVAL;
+      emit(world, { t: world.tick, type: "shot", from: a.id, to: best.id, kind: "arrow" });
+      hitMonster(world, best, a.atk);
+    }
+  }
 
   // 저지당함 → 저지한 몬스터 공격
   if (a.engagedWith !== null) {
@@ -99,6 +180,7 @@ function hitMonster(world: World, m: Monster, amount: number): void {
   }
   if (m.hp <= 0 && m.alive) {
     m.alive = false;
+    emit(world, { t: world.tick, type: "monsterDeath", target: m.id });
     for (const a of world.adventurers) if (a.engagedWith === m.id) a.engagedWith = null;
   }
 }
