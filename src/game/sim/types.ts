@@ -56,7 +56,8 @@ export type TrapId =
   | "coil"
   | "flameTurret"
   | "mine"
-  | "rockfall";
+  | "rockfall"
+  | "bait"; // 금화 미끼
 
 export type MonsterId = "slime" | "ogre" | "spider" | "goblinArsonist" | "iceSpirit" | "imp";
 
@@ -104,6 +105,10 @@ export interface Adventurer {
   /** 도적: 이번 웨이브 해체를 이미 썼는지 / 해체 중인 함정 */
   disarmUsed: boolean;
   disarming: { trap: number; left: number } | null;
+  /** 걷는 경로 (MapRuntime.routes 인덱스). 갈림길에서 개장 순간 정해진다 */
+  route: number;
+  /** 금화 미끼 줍기로 멈춰 있는 남은 초 */
+  loot: number;
   /** 처치 골드 (연쇄 보너스 전) */
   bounty: number;
   alive: boolean;
@@ -160,15 +165,32 @@ export interface Terrain {
 export interface MapDef {
   id: string;
   name: string;
-  /** 통로 중심선 (입구 → 코어). filletPolyline 적용 전 꺾인 선 */
+  /** 통로 중심선 (입구 → 코어). filletPolyline 적용 전 꺾인 선. 경로 0 */
   path: Vec2[];
+  /** 갈래 경로 (경로 1, 2 …). 같은 입구·코어를 공유하고 중간에서 갈라졌다 합류한다 (SPEC §2.1) */
+  branches?: { name: string; path: Vec2[] }[];
+  /** 경로 0 이름 (갈래가 있을 때 "위쪽 길" 등) */
+  mainName?: string;
   width: number;
   filletRadius: number;
 }
 
-/** 런타임 맵: 중심선·통로 다각형·벽 선분 */
+/** 경로 하나: 조밀한 중심선과 통로 다각형 */
+export interface RouteRuntime {
+  name: string;
+  center: Vec2[];
+  cum: number[];
+  totalLength: number;
+  polygon: Polygon;
+  /** 경로 0에서 갈라지는/합류하는 진행도 (경로 0 자신은 -1) */
+  forkS: number;
+  mergeS: number;
+}
+
+/** 런타임 맵: 경로들 · 벽 선분(통로 합집합의 경계). center/cum/totalLength/polygon 은 경로 0 */
 export interface MapRuntime {
   def: MapDef;
+  routes: RouteRuntime[];
   center: Vec2[]; // 조밀한 중심선
   cum: number[]; // 중심선 누적 길이
   totalLength: number;
@@ -222,4 +244,6 @@ export interface World {
   gold: number;
   /** 주인 권능 남은 쿨다운 초 */
   powerCooldown: number;
+  /** 수동 함정을 플레이어 입력으로만 발동 (false = 자동 발동 설정·헤드리스 검증) */
+  manual: boolean;
 }

@@ -8,7 +8,8 @@
 import { distance } from "@/lib/geometry";
 import { TUNING } from "@/game/data/reactions";
 import { ADVENTURERS, OGRE_SLAM_DISTANCE, OGRE_SLAM_EVERY, PRIEST, RANGED_INTERVAL, ROGUE, SPIDER_WEB } from "@/game/data/units";
-import { floorPoint, project } from "./nav";
+import { TRAPS } from "@/game/data/traps";
+import { floorPoint, project, routeLength } from "./nav";
 import { startForced } from "./physics";
 import { applyStatus, dealDamage, hasStatus, isDisabled } from "./reactions";
 import { emit } from "./world";
@@ -30,7 +31,7 @@ function laneAvoidingPits(world: World, a: Adventurer): number {
   let lane = a.lane;
   for (const t of world.terrain) {
     if (t.kind !== "pit") continue;
-    const p = project(world.map, t.pos);
+    const p = project(world.map, t.pos, a.route);
     if (p.s < a.progress - t.radius - 10 || p.s > a.progress + 110) continue;
     const clear = t.radius + a.radius + PIT_MARGIN;
     if (Math.abs(lane - p.offset) >= clear) continue;
@@ -40,6 +41,20 @@ function laneAvoidingPits(world: World, a: Adventurer): number {
   }
   return Math.max(-half, Math.min(half, lane));
 }
+
+/** 앞쪽 금화 미끼로 차선을 튼다 (SPEC §5.2 #13) */
+function laneTowardBait(world: World, a: Adventurer, lane: number): number {
+  const half = world.map.def.width / 2 - a.radius;
+  for (const t of world.traps) {
+    if (t.type !== "bait" || t.spent || t.disarmed) continue;
+    const p = project(world.map, t.pos, a.route);
+    if (Math.abs(p.offset) > half + 10 || p.s < a.progress - 10 || p.s > a.progress + BAIT_LURE) continue;
+    return Math.max(-half, Math.min(half, p.offset));
+  }
+  return lane;
+}
+
+const BAIT_LURE = TRAPS.bait.radius * 2.4;
 
 function inSteam(world: World, p: { x: number; y: number }): boolean {
   return world.terrain.some((t) => t.kind === "steam" && t.remaining > 0 && distance(t.pos, p) <= t.radius);
@@ -81,6 +96,11 @@ export function stepAdventurer(world: World, a: Adventurer, dt: number): void {
   a.abilityTimer = Math.max(0, a.abilityTimer - dt);
   if (a.forced || a.pull || isDisabled(a)) {
     a.disarming = null; // 끊기면 해체 실패 (기회는 이미 씀)
+    return;
+  }
+  // 금화 줍기: 제자리 (정지 상태가 아니라 정화로 풀리지 않는다)
+  if (a.loot > 0) {
+    a.loot = Math.max(0, a.loot - dt);
     return;
   }
 
@@ -139,8 +159,8 @@ export function stepAdventurer(world: World, a: Adventurer, dt: number): void {
   }
 
   const map = world.map;
-  const lane = laneAvoidingPits(world, a);
-  const target = floorPoint(map, a.progress + LOOKAHEAD, lane);
+  const lane = laneAvoidingPits(world, { ...a, lane: laneTowardBait(world, a, a.lane) });
+  const target = floorPoint(map, a.progress + LOOKAHEAD, lane, a.route);
   const dx = target.x - a.pos.x;
   const dy = target.y - a.pos.y;
   const d = Math.hypot(dx, dy);
@@ -162,8 +182,8 @@ export function stepAdventurer(world: World, a: Adventurer, dt: number): void {
 /** 진행도 갱신과 코어 도달 판정 */
 export function updateProgress(world: World, a: Adventurer): void {
   if (!a.alive || a.leaked) return;
-  a.progress = project(world.map, a.pos).s;
-  if (a.progress >= world.map.totalLength - 12) {
+  a.progress = project(world.map, a.pos, a.route).s;
+  if (a.progress >= routeLength(world.map, a.route) - 12) {
     a.leaked = true;
     const coreDamage = a.isBoss ? 10 : a.traits.length > 0 ? 2 : 1;
     world.coreHp -= coreDamage;

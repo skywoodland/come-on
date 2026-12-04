@@ -44,6 +44,7 @@ export function createWorld(mapDef: MapDef, seed: number | string): World {
     reactionDepth: 0,
     gold: 0,
     powerCooldown: 0,
+    manual: false,
   };
 }
 
@@ -96,13 +97,16 @@ export interface SpawnOptions {
   isBoss?: boolean;
   hpScale?: number;
   atkScale?: number;
+  /** 걸을 경로 (갈림길 맵). 기본 0 */
+  route?: number;
 }
 
 export function spawnAdventurer(world: World, type: AdventurerId, pos: Vec2, opts: SpawnOptions = {}): Adventurer {
   const def = ADVENTURERS[type];
   const traits = opts.traits ?? [];
   const hp = Math.round(def.hp * (opts.hpScale ?? 1));
-  const { s, offset } = project(world.map, pos);
+  const route = Math.min(opts.route ?? 0, world.map.routes.length - 1);
+  const { s, offset } = project(world.map, pos, route);
   let pushScale = def.pushScale;
   if (traits.includes("sturdy")) pushScale *= 0.5;
   if (opts.isBoss) pushScale = 0;
@@ -126,6 +130,8 @@ export function spawnAdventurer(world: World, type: AdventurerId, pos: Vec2, opt
     engagedWith: null,
     attackTimer: 0,
     abilityTimer: def.abilityDelay ?? 0,
+    route,
+    loot: 0,
     disarmUsed: false,
     disarming: null,
     bounty: opts.isBoss ? GOLD.boss : traits.length > 0 ? GOLD.trait : GOLD.normal,

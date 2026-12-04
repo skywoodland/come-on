@@ -114,7 +114,11 @@ export function separate(world: World): void {
 
 /** 통로 밖으로 나가지 않게 법선 오프셋을 잘라 낸다 */
 export function keepInside(world: World, a: Adventurer): void {
-  const { s, offset } = project(world.map, a.pos);
+  // 다른 경로 통로 안이면 그대로 둔다 (갈림길 근처에서 밀려난 경우)
+  const own = project(world.map, a.pos, a.route);
   const limit = world.map.def.width / 2 - a.radius;
-  if (Math.abs(offset) > limit) a.pos = floorPoint(world.map, s, Math.sign(offset) * limit);
+  if (Math.abs(own.offset) <= limit) return;
+  const near = project(world.map, a.pos);
+  if (near.route !== a.route && Math.abs(near.offset) <= limit) return;
+  a.pos = floorPoint(world.map, own.s, Math.sign(own.offset) * limit, a.route);
 }

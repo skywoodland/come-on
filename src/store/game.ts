@@ -15,7 +15,7 @@ export const CAPACITY_STRATUM1 = 7;
 export const REROLL_COST = 25;
 
 /** 2단계 슬라이스 보상 풀 (SPEC §14.1: 함정 8 + 몬스터 3) */
-export const REWARD_POOL: PieceId[] = ["waterPipe", "oilBarrel", "crusher", "spring", "pit", "coil", "flameTurret", "mine", "slime", "ogre", "spider"];
+export const REWARD_POOL: PieceId[] = ["waterPipe", "oilBarrel", "crusher", "spring", "pit", "bait", "coil", "flameTurret", "mine", "slime", "ogre", "spider"];
 
 export interface Card {
   uid: number;
@@ -53,6 +53,9 @@ export interface LiveHud {
 
 interface GameState {
   scene: Scene;
+  /** 설정: 수동 함정도 자동 발동 (SPEC §6.2) */
+  autoFire: boolean;
+  setAutoFire: (v: boolean) => void;
   run: RunState | null;
   live: LiveHud;
   go: (scene: Scene) => void;
@@ -88,16 +91,28 @@ const EMPTY_LIVE: LiveHud = { chain: 0, core: START_CORE, gold: 0, powerCd: 0, l
 
 export const useGame = create<GameState>((set, get) => ({
   scene: "TITLE",
+  autoFire: false,
+  setAutoFire: (v) => {
+    try {
+      localStorage.setItem("come-on:autoFire", v ? "1" : "0");
+    } catch {}
+    set({ autoFire: v });
+  },
   run: null,
   live: EMPTY_LIVE,
   go: (scene) => set({ scene }),
 
   startRun: () => {
+    let autoFire = get().autoFire;
+    try {
+      autoFire = localStorage.getItem("come-on:autoFire") === "1";
+    } catch {}
     // 런 시드는 sim 밖(여기)에서 정한다. 이후 모든 뽑기는 시드 RNG
     const seed = `run-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
     const cards = WATER_LORD.starter.map((type, i) => ({ uid: i + 1, type }));
     set({
       scene: "BUILD",
+      autoFire,
       live: EMPTY_LIVE,
       run: {
         seed,

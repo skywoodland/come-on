@@ -92,4 +92,9 @@ export const TRAPS: Record<TrapId, TrapDef> = {
     cooldown: 7, triggerRadius: 40, radius: 24, damage: 70, fuse: 0.8,
     summary: "0.8초 예고 후 낙하 70 (충격)",
   },
+  bait: {
+    id: "bait", name: "금화 미끼", role: "move", zones: ["FLOOR"], cost: 1, rarity: "common",
+    cooldown: Infinity, triggerRadius: 26, radius: 60, duration: 1.5,
+    summary: "갈림길에서 파티를 끈다 · 줍는 1.5초 동안 반경 60 전원 멈춤",
+  },
 };
