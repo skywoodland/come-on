@@ -5,14 +5,14 @@
  * 2. 같은 시드로 두 번 돌려 이벤트 로그가 완전히 같은지(결정성) 확인
  *
  * 실패가 하나라도 있으면 종료 코드 1.
- * (SPEC §9 난이도 기준선 검증은 웨이브·런 루프가 생기는 2단계에서 이 스크립트에 추가한다.)
+ * 3. SPEC §9 난이도 기준선: 지층 1 맵에서 용량 7 배치 3종으로 4웨이브를 돌려 남은 코어를 보고 (실패로 치지 않음 — 밸런스 참고용)
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { MAP_TESTBED } from "../src/game/data/maps";
+import { MAP_STRATUM1, MAP_TESTBED } from "../src/game/data/maps";
 import { REACTION_NAME } from "../src/game/data/reactions";
-import { createWorld, DT, floorPoint, placeMonster, placeTrap, run, spawnAdventurer, step, wallAnchor } from "../src/game/sim";
-import type { AdventurerId, ReactionId, SimEvent, World } from "../src/game/sim";
+import { buildMap, createWorld, DT, floorPoint, placeMonster, placeTrap, planWave, run, spawnAdventurer, startWave, step, stepWave, wallAnchor, waveResult, WAVES_PER_STRATUM } from "../src/game/sim";
+import type { AdventurerId, PieceId, PlacedPiece, ReactionId, SimEvent, World } from "../src/game/sim";
 
 // 시험장: 직선 통로, 중심 y=260, 벽 y=200(왼쪽=위) / 320(오른쪽=아래). 진행도 s = x + 20
 const S = (x: number) => x + 20;
@@ -257,6 +257,49 @@ for (const recipe of recipes) {
   run(w, 60);
   const ms = performance.now() - t0;
   console.log(`성능: 20명 × 60초(1800틱) ${ms.toFixed(0)}ms (틱당 ${(ms / 1800).toFixed(3)}ms)`);
+}
+
+// SPEC §9 기준선 (지층 1만 있음 — 지층 2·3 은 아직 없다)
+{
+  console.log("\nSPEC §9 기준선 — 지층 1, 용량 7, 시드 3개 평균 (보스 통과 = 코어 -10)");
+  const map = buildMap(MAP_STRATUM1);
+  let uid = 1;
+  const Wl = (type: PieceId, s: number, side: "left" | "right"): PlacedPiece => {
+    const a = wallAnchor(map, s, side);
+    return { uid: uid++, type, pos: a.pos, facing: a.facing };
+  };
+  // 바닥 조각 방향: 통로를 가로질러 먼 벽 쪽 (배치 화면 기본값과 같음)
+  const Fl = (type: PieceId, s: number, off = 0): PlacedPiece => {
+    const a = wallAnchor(map, s, off > 0 ? "left" : "right");
+    return { uid: uid++, type, pos: floorPoint(map, s, off), facing: a.facing };
+  };
+  const layouts: [string, PlacedPiece[]][] = [
+    ["물의 군주 시작 조각만 (용량 4)", [Wl("waterPipe", 520, "left"), Wl("coil", 600, "right"), Fl("slime", 640)]],
+    ["기폭만 (코일2·화염·지뢰)", [Wl("coil", 500, "left"), Wl("coil", 700, "right"), Wl("flameTurret", 850, "left"), Fl("mine", 600)]],
+    ["반응 1종 (감전 ×2 지대)", [Wl("waterPipe", 520, "left"), Wl("coil", 600, "right"), Fl("slime", 640), Wl("waterPipe", 900, "right"), Wl("coil", 960, "left")]],
+    ["반응 2종+ (감전 + 벽꿍 + 밀집 지뢰)", [Wl("waterPipe", 520, "left"), Wl("coil", 600, "right"), Fl("slime", 640), Fl("spring", 700, 25), Fl("mine", 760), Wl("waterPipe", 900, "right")]],
+  ];
+  for (const [name, layout] of layouts) {
+    const lines: string[] = [];
+    let coreSum = 0;
+    let clears = 0;
+    for (const seed of ["a", "b", "c"]) {
+      let core = 15;
+      const per: string[] = [];
+      for (let w = 0; w < WAVES_PER_STRATUM && core > 0; w++) {
+        const r0 = startWave(MAP_STRATUM1, layout, planWave(w, seed), seed, core);
+        while (!r0.done) stepWave(r0);
+        const r = waveResult(r0);
+        core -= r.coreDamage;
+        per.push(`${r.kills}/${r.kills + r.leaks}${r.bossKilled ? "★" : ""}`);
+      }
+      coreSum += Math.max(0, core);
+      if (core > 0) clears++;
+      lines.push(`${seed}: 처치/인원 ${per.join(" ")} → 코어 ${core}`);
+    }
+    console.log(`  ${name}: 클리어 ${clears}/3, 평균 남은 코어 ${(coreSum / 3).toFixed(1)}`);
+    console.log(`      ${lines.join(" | ")}`);
+  }
 }
 
 console.log(failed === 0 ? "\n결과: 전부 통과" : `\n결과: 실패 ${failed}건`);
