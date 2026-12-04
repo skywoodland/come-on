@@ -7,7 +7,7 @@
 | 영역 | 상태 |
 |---|---|
 | 스택 | Next.js 16.5 (App Router, Turbopack, `cacheComponents`) · React 19.3 · Tailwind 4.3 · PixiJS 8.23 · Zustand 5 · tsx |
-| 배포 | `main` 머지 = Vercel 배포 (Vercel 프로젝트는 사람이 연결 예정). 배포 주소가 오면 `src/app/layout.tsx`의 `SITE_URL` 교체 |
+| 배포 | `main` 머지 = Vercel 자동 배포 · https://come-on-ashen.vercel.app (`SITE_URL`에 반영) |
 | 화면 | TITLE → [시작] → BUILD(HUD·지층 1 맵·도크 자리) 까지. 배치·웨이브는 아직 없음 |
 | 시뮬레이션 | `src/game/sim/` 결정적 30Hz 뼈대. `npm run sim` 으로 SPEC §4.4 레시피 6종 재현 확인 (전부 통과) |
 
@@ -73,4 +73,4 @@ scripts/sim.ts     헤드리스 검증
 - 슬라임 저지 2명 외 몬스터 저지 수치는 임시 (오우거 1, 거미 0)
 
 ### 사람이 할 일
-- Vercel에서 `come-on` 저장소 Import → 배포 주소를 알려 주면 `SITE_URL` 교체
+- (완료) Vercel 연결: https://come-on-ashen.vercel.app
