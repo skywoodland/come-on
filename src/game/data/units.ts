@@ -57,7 +57,7 @@ export const ADVENTURERS: Record<AdventurerId, AdventurerDef> = {
   rogue: { id: "rogue", name: "도적", hp: 75, atk: 16, speed: 58, pushScale: 1, summary: "매복형 함정 1개 해체 (웨이브당 1회)" },
   knight: { id: "knight", name: "중갑 기사", hp: 260, atk: 18, speed: 36, pushScale: 0.5, summary: "밀침 거리 -50%" },
   mage: { id: "mage", name: "마법사", hp: 75, atk: 22, speed: 40, pushScale: 1, range: 130, summary: "원거리 화염" },
-  commander: { id: "commander", name: "기사단장", hp: 1400, atk: 30, speed: 30, pushScale: 0, summary: "밀침 면역, 정지 지속 2배, 주변 아군 받는 피해 -20%" },
+  commander: { id: "commander", name: "기사단장", hp: 800, atk: 30, speed: 30, pushScale: 0, summary: "밀침 면역, 정지 지속 2배, 주변 아군 받는 피해 -20%" },
 };
 
 /** 사제: 6초마다 주변 회복 + 상태 1개 정화 (젖음·기름 우선) */

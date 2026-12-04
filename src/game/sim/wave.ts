@@ -56,6 +56,8 @@ const ORDER: AdventurerId[] = ["warrior", "rogue", "archer", "priest"];
 const TRAIT_POOL: AdventurerTrait[] = ["sturdy", "fireproof"];
 
 const LANES = [-30, 0, 30];
+/** 지층 보스가 차지하는 웨이브 인원 몫 */
+const BOSS_SLOTS = 3;
 const ROW_GAP = 0.7;
 const GROUP = 6;
 const GROUP_GAP = 4;
@@ -67,8 +69,8 @@ export function planWave(w: number, seed: number | string): WavePlan {
   const mix = STRATUM1_MIX[Math.min(local, 3)];
   const types: AdventurerId[] = [];
   for (const t of ORDER) for (let i = 0; i < (mix[t] ?? 0); i++) types.push(t);
-  // waveSize = 6 + w (보스 제외). 모자라면 전사로 채운다
-  const size = 6 + w;
+  // waveSize = 6 + w. 보스 웨이브는 보스가 3자리를 차지한다 (호위 6 + w - 3)
+  const size = 6 + w - (boss ? BOSS_SLOTS : 0);
   while (types.length < size) types.splice(0, 0, "warrior");
   types.length = size;
 
