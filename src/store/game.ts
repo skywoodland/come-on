@@ -15,7 +15,7 @@ export const CAPACITY_STRATUM1 = 7;
 export const REROLL_COST = 25;
 
 /** 2단계 슬라이스 보상 풀 (SPEC §14.1: 함정 8 + 몬스터 3) */
-export const REWARD_POOL: PieceId[] = ["waterPipe", "oilBarrel", "crusher", "spring", "pit", "coil", "flameTurret", "mine", "slime", "ogre", "spider"];
+export const REWARD_POOL: PieceId[] = ["waterPipe", "oilBarrel", "crusher", "spring", "pit", "bait", "coil", "flameTurret", "mine", "slime", "ogre", "spider"];
 
 export interface Card {
   uid: number;

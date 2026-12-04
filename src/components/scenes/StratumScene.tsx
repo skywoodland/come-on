@@ -7,18 +7,20 @@ import { TRAPS } from "@/game/data/traps";
 import { ADVENTURERS } from "@/game/data/units";
 import { Battle } from "@/game/battle";
 import { comboLinks, pieceCost, pieceDef, pieceName, snapPiece, type Candidate } from "@/game/placement";
-import { floorPoint, tangentAt } from "@/game/sim/nav";
+import { buildMap, floorPoint, tangentAt } from "@/game/sim/nav";
 import { MANUAL_TRAPS, manualHits, manualReady } from "@/game/sim/tick";
-import { planWave, WAVES_PER_STRATUM } from "@/game/sim/wave";
+import { chooseRoutes, planWave, TEMPER_INFO, WAVES_PER_STRATUM } from "@/game/sim/wave";
 import type { AdventurerId, PieceId, TrapId, Vec2 } from "@/game/sim/types";
 import { useGame, usedCapacity } from "@/store/game";
-import { sfxBig, sfxBoom, sfxLeak, sfxPlace, sfxReaction, unlockAudio } from "@/lib/sfx";
+import { sfxBig, sfxBoom, sfxFire, sfxKill, sfxLeak, sfxPlace, sfxReaction, unlockAudio } from "@/lib/sfx";
 import type { Scene3D, View } from "@/game/render3d/scene";
 import { BUTTON_COLORS } from "@/game/render3d/colors";
 import { UI_H, UI_W } from "../GameViewport";
 import RewardPanel from "./RewardPanel";
 
 const HUD_H = 32;
+/** 예상 경로 계산용 (렌더와 같은 맵) */
+const MAP_RT = buildMap(MAP_STRATUM1);
 const VIEW_H = UI_H - HUD_H;
 /** 고스트를 손가락보다 45px(화면) 위에 (SPEC §2) */
 const GHOST_LIFT_PX = 45;
@@ -69,6 +71,9 @@ export default function StratumScene() {
   const selRef = useRef<number | null>(null);
   const aimRef = useRef<Vec2 | null>(null);
   const buttonsRef = useRef<TrapButton[]>([]);
+  const routePlanRef = useRef<{ pick: number; other: number; split: boolean } | null>(null);
+  /** 이번 전투에서 갈림길 알림을 띄웠는지 */
+  const forkToldRef = useRef<Set<number>>(new Set());
   const pressRef = useRef<{ pointerId: number; x: number; y: number; mode: "ghost" | "camera" | "aim" | "tap"; moved: boolean } | null>(null);
 
   const [view, setView] = useState<View>("owner");
@@ -167,6 +172,20 @@ export default function StratumScene() {
                 else if (e.chain >= 5) setBanner({ text: `대연쇄! x${e.chain}`, tier: 2, id: now });
               } else if (e.type === "trap" && e.note?.startsWith("폭발")) sfxBoom();
               else if (e.type === "leak") sfxLeak();
+              else if (e.type === "death") sfxKill();
+              else if (e.type === "trap" && e.note === "줍기") sfxPlace();
+            }
+          }
+          // 갈림길 알림: 무리가 갈래에 들어서는 순간 (SPEC §2)
+          const w0 = battle.world;
+          if (w0.map.routes.length > 1) {
+            for (const a of w0.adventurers) {
+              if (!a.alive || a.leaked || forkToldRef.current.has(a.route)) continue;
+              const fs = w0.map.routes[1].forkS;
+              if (a.progress < fs - 30) continue;
+              forkToldRef.current.add(a.route);
+              const name = w0.map.routes[a.route].name;
+              setBanner({ text: forkToldRef.current.size > 1 ? `나머지는 ${name}로!` : `파티가 ${name}로!`, tier: 1, id: now + a.route });
             }
           }
           if (now - lastHud > 90) {
@@ -231,6 +250,7 @@ export default function StratumScene() {
           rageZoom: battle?.rage ?? 0,
           buttons: buttonsRef.current.map((b, i) => ({ trapId: b.id, index: i, hot: b.ready && b.hits > 0 })),
           realDt,
+          routePlan: battle ? null : routePlanRef.current,
         });
       };
       raf = requestAnimationFrame(loop);
@@ -470,6 +490,7 @@ export default function StratumScene() {
     setSelected(null);
     sceneRef.current?.clearFx();
     const b = new Battle(MAP_STRATUM1, r.layout, r.wave, r.seed, r.core, preview, !st.autoFire);
+    forkToldRef.current = new Set();
     b.speed = speed;
     battleRef.current = b;
     setPaused(false);
@@ -509,8 +530,10 @@ export default function StratumScene() {
     if (!b) return;
     b.holding = false;
     if (cancel) return;
+    const tr = b.world.traps.find((t) => t.id === id);
     if (b.fire(id)) {
-      if (navigator.vibrate) navigator.vibrate(12);
+      sfxFire(tr?.type ?? "crusher");
+      if (navigator.vibrate) navigator.vibrate(18);
     }
   };
 
@@ -526,6 +549,13 @@ export default function StratumScene() {
     return [...groups].map(([type, uids]) => ({ type, uids }));
   }, [run.cards, run.layout]);
   const plan = useMemo(() => planWave(run.wave, run.seed), [run.wave, run.seed]);
+  const routePlan = useMemo(() => {
+    const c = chooseRoutes(MAP_RT, run.layout, plan.temper);
+    return { pick: c.pick, other: c.other, split: plan.temper === "split" };
+  }, [run.layout, plan]);
+  useEffect(() => {
+    routePlanRef.current = routePlan;
+  }, [routePlan]);
   const planSummary = useMemo(() => {
     const counts = new Map<AdventurerId, number>();
     for (const e of plan.entries) counts.set(e.type, (counts.get(e.type) ?? 0) + 1);
@@ -612,8 +642,19 @@ export default function StratumScene() {
             {planSummary.traits.length > 0 && <span className="text-role-move">특성: {planSummary.traits.map(traitName).join(", ")}</span>}
           </div>
         )}
+        {building && MAP_RT.routes.length > 1 && (
+          <div className="pointer-events-none absolute left-2 top-[30px] flex items-center gap-1.5 rounded-md bg-black/55 px-2 py-1 text-[11px]">
+            <span className="text-white/60">성향</span>
+            <b className="text-[#ffd23d]">{TEMPER_INFO[plan.temper].name}</b>
+            <span className="text-white/70">{TEMPER_INFO[plan.temper].desc}</span>
+            <span className="text-white/50">→</span>
+            <span className="text-[#ffd23d]">
+              {routePlan.split ? `${MAP_RT.routes[routePlan.pick].name} + ${MAP_RT.routes[routePlan.other].name}` : `${MAP_RT.routes[routePlan.pick].name} 예상`}
+            </span>
+          </div>
+        )}
         {building && firstTime && !ghost && (
-          <div className="pointer-events-none absolute left-1/2 top-9 -translate-x-1/2 rounded-lg bg-black/70 px-3 py-1.5 text-center text-[11px] leading-snug">
+          <div className="pointer-events-none absolute left-1/2 top-[58px] -translate-x-1/2 rounded-lg bg-black/70 px-3 py-1.5 text-center text-[11px] leading-snug">
             왼쪽 조이스틱으로 걷고, 오른쪽 카드를 눌러 함정을 꺼내요
             <br />
             급수관 웅덩이 옆에 <b className="text-spark">전기 코일</b>을 두면 감전
@@ -739,7 +780,7 @@ export default function StratumScene() {
         )}
         {banner && (
           <div key={banner.id} className="banner-in pointer-events-none absolute inset-x-0 top-[30%] text-center">
-            <span className={`rounded-xl px-5 py-1.5 font-black ${banner.tier >= 3 ? "bg-role-detonate/80 text-[34px]" : "bg-black/60 text-[28px] text-role-move"}`}>{banner.text}</span>
+            <span className={`rounded-xl px-5 py-1.5 font-black ${banner.tier >= 3 ? "bg-role-detonate/80 text-[34px]" : banner.tier >= 2 ? "bg-black/60 text-[28px] text-role-move" : "bg-black/60 text-[20px] text-[#ffd23d]"}`}>{banner.text}</span>
           </div>
         )}
         {waveDone && mode === "wave" && (

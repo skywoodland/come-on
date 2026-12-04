@@ -28,17 +28,22 @@ export class Battle {
   /** 10+ 연쇄 줌인 (0~1, 실제 시간으로 감소) */
   rage = 0;
   ended = false;
+  /** 히트스톱 남은 실제 시간 (SPEC §13.3). 화면만 멈추고 sim 결정성에는 영향 없음 */
+  hitstop = 0;
 
   constructor(mapDef: MapDef, layout: PlacedPiece[], w: number, seed: string, core: number, preview = false, manual = true) {
     this.preview = preview;
+    const real = planWave(w, seed);
     const plan: WavePlan = preview
       ? {
           w,
           boss: false,
+          // 다음 웨이브와 같은 성향으로 길을 고른다 (분산이면 둘로 나뉨)
+          temper: real.temper,
           // 허수아비 3명: 죽지 않을 만큼 단단하게 (낙하는 그대로 보여 준다)
-          entries: [-30, 0, 30].map((lane) => ({ at: 0, type: "warrior", lane, traits: [], boss: false, hpScale: 40, atkScale: 0 })),
+          entries: [-30, 0, 30].map((lane) => ({ at: 0, type: "warrior", lane, traits: [], boss: false, hpScale: 40, atkScale: 0, order: lane === 0 ? 1 : 0 })),
         }
-      : planWave(w, seed);
+      : real;
     this.run = startWave(mapDef, layout, plan, preview ? `${seed}:preview` : seed, core, manual);
   }
 
@@ -47,7 +52,7 @@ export class Battle {
   }
 
   get timeScale(): number {
-    if (this.paused) return 0;
+    if (this.paused || this.hitstop > 0) return 0;
     let s = this.speed;
     if (this.slowLeft > 0) s *= this.slowFactor;
     if (this.aiming) s *= 0.3;
@@ -59,6 +64,7 @@ export class Battle {
   update(realDt: number): SimEvent[] {
     const dt = Math.min(realDt, 0.1);
     this.slowLeft = Math.max(0, this.slowLeft - dt);
+    this.hitstop = Math.max(0, this.hitstop - dt);
     this.rage = Math.max(0, this.rage - dt * 1.2);
     if (this.run.done) return this.drain();
     this.acc += dt * this.timeScale;
@@ -74,7 +80,9 @@ export class Battle {
     if (n === MAX_STEPS_PER_FRAME) this.acc = Math.min(this.acc, DT);
     const events = this.drain();
     for (const e of events) {
+      if (e.type === "death") this.stop(0.04);
       if (e.type !== "reaction" || e.reaction === "evaporate") continue;
+      this.stop(e.chain >= 3 ? 0.1 : 0.05);
       // 연쇄 연출 (SPEC §4.3): 3~4 슬로모션 0.4초, 10+ 0.6초 + 줌인
       if (e.chain >= 10) {
         this.slowLeft = 0.6;
@@ -86,6 +94,10 @@ export class Battle {
       }
     }
     return events;
+  }
+
+  stop(sec: number): void {
+    this.hitstop = Math.max(this.hitstop, sec);
   }
 
   private drain(): SimEvent[] {
@@ -107,7 +119,10 @@ export class Battle {
 
   fire(trapId: number): boolean {
     const ok = fireTrap(this.world, trapId);
-    if (ok) this.inputs.push({ tick: this.world.tick, trap: trapId });
+    if (ok) {
+      this.inputs.push({ tick: this.world.tick, trap: trapId });
+      this.stop(0.06);
+    }
     return ok;
   }
 

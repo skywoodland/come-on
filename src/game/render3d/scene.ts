@@ -69,6 +69,8 @@ export interface Frame3D {
   rageZoom: number;
   buttons: TrapButtonMark[];
   realDt: number;
+  /** 다음 웨이브 예상 경로 (설계 화면): 파티가 고를 갈래, 분산이면 둘 다 */
+  routePlan: { pick: number; other: number; split: boolean } | null;
 }
 
 export interface Scene3D {
@@ -141,7 +143,7 @@ interface Fx {
 }
 
 export async function createScene3D(host: HTMLElement, overlay: HTMLElement, mapDef: MapDef, size: { width: number; height: number }): Promise<Scene3D> {
-  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+  const renderer = new THREE.WebGLRenderer({ antialias: true, stencil: true, powerPreference: "high-performance" });
   // 뷰포트 CSS scale 만큼 해상도를 올리되 폰 성능을 위해 2배까지
   renderer.setPixelRatio(Math.min(2, (window.devicePixelRatio || 1) * Math.max(1, window.innerWidth / 720)));
   renderer.setSize(size.width, size.height, false);
@@ -168,13 +170,25 @@ export async function createScene3D(host: HTMLElement, overlay: HTMLElement, map
     geo.translate(0, y, 0);
     return geo;
   };
-  // 바닥
-  const floor = new THREE.Mesh(flat(new THREE.ShapeGeometry(toShape(map.polygon)), 0), new THREE.MeshLambertMaterial({ color: 0x343e62, side: THREE.DoubleSide }));
-  scene.add(floor);
-  // 통로 밖 암반 (윗면 + 구멍 = 통로)
+  // 바닥: 경로마다 통로 다각형 (겹치는 곳은 같은 색)
+  const floorMat = new THREE.MeshLambertMaterial({ color: 0x343e62, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+  for (const r of map.routes) scene.add(new THREE.Mesh(flat(new THREE.ShapeGeometry(toShape(r.polygon)), 0), floorMat));
+  // 통로 밖 암반 윗면: 통로 다각형들을 스텐실로 먼저 찍고, 그 밖에만 그린다 (갈래 사이 섬 포함)
+  for (const r of map.routes) {
+    const mask = new THREE.Mesh(
+      flat(new THREE.ShapeGeometry(toShape(r.polygon)), WALL_H),
+      new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, side: THREE.DoubleSide, stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp }),
+    );
+    mask.renderOrder = -2;
+    scene.add(mask);
+  }
   const outer = new THREE.Shape([new THREE.Vector2(-200, -200), new THREE.Vector2(WORLD_W + 200, -200), new THREE.Vector2(WORLD_W + 200, WORLD_H + 200), new THREE.Vector2(-200, WORLD_H + 200)]);
-  outer.holes.push(new THREE.Path(map.polygon.map((p) => new THREE.Vector2(p.x, p.y))));
-  scene.add(new THREE.Mesh(flat(new THREE.ShapeGeometry(outer), WALL_H), new THREE.MeshLambertMaterial({ color: 0x1a2034, side: THREE.DoubleSide })));
+  const rock = new THREE.Mesh(
+    flat(new THREE.ShapeGeometry(outer), WALL_H),
+    new THREE.MeshLambertMaterial({ color: 0x1a2034, side: THREE.DoubleSide, stencilWrite: true, stencilRef: 1, stencilFunc: THREE.NotEqualStencilFunc }),
+  );
+  rock.renderOrder = -1;
+  scene.add(rock);
   // 벽 (통로 가장자리를 따라 세운 면)
   {
     const pos: number[] = [];
@@ -192,22 +206,28 @@ export async function createScene3D(host: HTMLElement, overlay: HTMLElement, map
     lg.setAttribute("position", new THREE.Float32BufferAttribute(line, 3));
     scene.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0x9fb0ff })));
   }
-  // 바닥 타일 무늬 대신 진행 방향 점선 (적 예상 경로)
+  // 진행 방향 점선 = 적 예상 경로 (경로마다). 파티가 고를 갈래는 밝게, 아닌 갈래는 흐리게
   const pathGroup = new THREE.Group();
-  {
-    const dashMat = new THREE.MeshBasicMaterial({ color: 0x9fb0ff, transparent: true, opacity: 0.35 });
-    for (let s = 20; s < map.totalLength - 20; s += 22) {
-      const i = Math.min(map.center.length - 2, Math.round(s / 8));
-      const a = map.center[i];
-      const t = tangentAt(map, s);
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(12, 3), dashMat);
+  const routeDash = map.routes.map((r, ri) => {
+    const mat = new THREE.MeshBasicMaterial({ color: 0x9fb0ff, transparent: true, opacity: 0.35, depthWrite: false });
+    const g = new THREE.Group();
+    // 공통 구간은 경로 0 이 그린다
+    for (let s = 20; s < r.totalLength - 20; s += 22) {
+      if (ri > 0 && (s < r.forkS - 10 || s > r.mergeS + 10)) continue;
+      const a = floorPoint(map, s, 0, ri);
+      const t = tangentAt(map, s, ri);
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(12, 3), mat);
       m.rotation.x = -Math.PI / 2;
       m.rotation.z = -Math.atan2(t.y, t.x);
-      m.position.set(a.x, 0.6, a.y);
-      pathGroup.add(m);
+      m.position.set(a.x, 0.6 + ri * 0.05, a.y);
+      g.add(m);
     }
-  }
+    pathGroup.add(g);
+    return mat;
+  });
   scene.add(pathGroup);
+  /** 갈래 이름 자리 (갈래 가운데) */
+  const routeLabelAt = map.routes.map((r, ri) => (ri === 0 && map.routes.length > 1 ? floorPoint(map, (map.routes[1].forkS + map.routes[1].mergeS) / 2 - 40, 0, 0) : floorPoint(map, r.forkS > 0 ? (r.forkS + r.mergeS) / 2 : r.totalLength / 2, 0, ri)));
   // 입구·코어
   const start = map.center[0];
   const end = map.center[map.center.length - 1];
@@ -275,6 +295,8 @@ export async function createScene3D(host: HTMLElement, overlay: HTMLElement, map
     ring: new THREE.TorusGeometry(1, 0.06, 6, 40),
     stunRing: new THREE.TorusGeometry(12, 1.6, 6, 20),
     rockBlock: new THREE.BoxGeometry(26, 26, 26),
+    coin: new THREE.CylinderGeometry(8, 8, 3, 14),
+    chip: new THREE.BoxGeometry(5, 5, 5),
   };
 
   function pieceMesh(type: PieceId, pos: Vec2, facing: Vec2, opacity = 1, tint?: number): THREE.Object3D {
@@ -322,6 +344,19 @@ export async function createScene3D(host: HTMLElement, overlay: HTMLElement, map
       case "mine": {
         const m = new THREE.Mesh(GEO.mine, mat(0xff4d5e));
         g.add(m);
+        break;
+      }
+      case "bait": {
+        // 금화 더미
+        const gold = lambert(0xffd23d, { opacity, emissive: 0x553300 });
+        [[0, 2, 0], [6, 5, 3], [-4, 8, -2], [1, 11, 1]].forEach(([x, y, z]) => {
+          const c = new THREE.Mesh(GEO.coin, gold);
+          c.position.set(x, y, z);
+          g.add(c);
+        });
+        const glow = new THREE.PointLight(0xffd23d, 1.2, 90, 1.5);
+        glow.position.y = 20;
+        g.add(glow);
         break;
       }
       case "coil": {
@@ -467,6 +502,57 @@ export async function createScene3D(host: HTMLElement, overlay: HTMLElement, map
   const cam = { pos: new THREE.Vector3(600, 700, 900), look: new THREE.Vector3(600, 0, 260), init: false };
   let fx: Fx[] = [];
   let shake = 0;
+  const kick = (v: number) => {
+    shake = Math.min(1.2, Math.max(shake, v));
+  };
+  /** 맞은 모험가 흰색 번쩍임 남은 시간 */
+  const hitFlash = new Map<number, number>();
+  /** 직전 틱 위치 (처치 때 날아갈 방향) */
+  const lastPos = new Map<number, Vec2>();
+  /** 강제 이동 중이었는지 (착지 먼지용) */
+  const wasForced = new Map<number, boolean>();
+  /** 날아가는 처치 · 파편 (물리 흉내, 렌더 전용) */
+  interface Flyer {
+    obj: THREE.Object3D;
+    vx: number;
+    vy: number;
+    vz: number;
+    spin: number;
+    age: number;
+    life: number;
+    gravity: number;
+  }
+  let flyers: Flyer[] = [];
+  function burst(pos: Vec2, color: number, n: number, speed = 140, h = 14) {
+    const mat = basic(color);
+    for (let i = 0; i < n; i++) {
+      const m = new THREE.Mesh(GEO.chip, mat);
+      const ang = Math.random() * Math.PI * 2;
+      const sp = speed * (0.4 + Math.random() * 0.8);
+      m.position.set(pos.x, h, pos.y);
+      fxGroup.add(m);
+      flyers.push({ obj: m, vx: Math.cos(ang) * sp, vy: 80 + Math.random() * 140, vz: Math.sin(ang) * sp, spin: 8 + Math.random() * 10, age: 0, life: 0.5 + Math.random() * 0.3, gravity: 520 });
+    }
+  }
+  function stepFlyers(dt: number) {
+    for (const p of flyers) {
+      p.age += dt;
+      p.obj.position.x += p.vx * dt;
+      p.obj.position.z += p.vz * dt;
+      p.obj.position.y = Math.max(2, p.obj.position.y + p.vy * dt);
+      p.vy -= p.gravity * dt;
+      p.obj.rotation.x += p.spin * dt;
+      p.obj.rotation.z += p.spin * 0.7 * dt;
+      const k = p.age / p.life;
+      if (k > 0.6) p.obj.scale.setScalar(Math.max(0.01, 1 - (k - 0.6) / 0.4));
+    }
+    const keep: Flyer[] = [];
+    for (const p of flyers) {
+      if (p.age < p.life) keep.push(p);
+      else fxGroup.remove(p.obj);
+    }
+    flyers = keep;
+  }
 
   function setCamera(f: Frame3D) {
     let pos: THREE.Vector3;
@@ -474,8 +560,8 @@ export async function createScene3D(host: HTMLElement, overlay: HTMLElement, map
     if (f.view === "overview") {
       // 전체 지도: 위에서 살짝 기울여 내려다봄
       // 통로가 화면을 꽉 채우게 (통로는 y 90~390 근처)
-      pos = new THREE.Vector3(WORLD_W / 2, 600, 250 + 230);
-      look = new THREE.Vector3(WORLD_W / 2, 0, 250);
+      pos = new THREE.Vector3(WORLD_W / 2, 650, 272 + 240);
+      look = new THREE.Vector3(WORLD_W / 2, 0, 272);
     } else if (f.view === "owner") {
       const fx2 = Math.cos(f.ownerYaw);
       const fz = Math.sin(f.ownerYaw);
@@ -499,9 +585,9 @@ export async function createScene3D(host: HTMLElement, overlay: HTMLElement, map
         }
         const cx = (sx / live.length) * 0.55 + lead.pos.x * 0.45;
         const cy = (sy / live.length) * 0.55 + lead.pos.y * 0.45;
-        const s = project(map, { x: cx, y: cy }).s;
-        const t1 = tangentAt(map, s);
-        const t2 = tangentAt(map, Math.min(map.totalLength - 1, s + 80));
+        const s = project(map, { x: cx, y: cy }, lead.route).s;
+        const t1 = tangentAt(map, s, lead.route);
+        const t2 = tangentAt(map, Math.min(map.routes[lead.route].totalLength - 1, s + 80), lead.route);
         dir = { x: t1.x + t2.x, y: t1.y + t2.y };
         const l = Math.hypot(dir.x, dir.y) || 1;
         dir = { x: dir.x / l, y: dir.y / l };
@@ -517,12 +603,19 @@ export async function createScene3D(host: HTMLElement, overlay: HTMLElement, map
     cam.pos.lerp(pos, k);
     cam.look.lerp(look, k);
     camera.position.copy(cam.pos);
+    const lookAt = cam.look.clone();
     if (shake > 0) {
-      camera.position.x += (Math.random() - 0.5) * shake * 10;
-      camera.position.y += (Math.random() - 0.5) * shake * 10;
-      shake = Math.max(0, shake - f.realDt * 3);
+      // 화면 흔들림 (SPEC §13.3): 최대 12 · 0.25초 감쇠
+      const amp = Math.min(12, shake * 12);
+      const ox = (Math.random() - 0.5) * 2 * amp;
+      const oy = (Math.random() - 0.5) * 2 * amp;
+      camera.position.x += ox;
+      camera.position.y += oy;
+      lookAt.x += ox * 0.6;
+      lookAt.y += oy * 0.6;
+      shake = Math.max(0, shake - f.realDt * 4);
     }
-    camera.lookAt(cam.look);
+    camera.lookAt(lookAt);
   }
 
   const v3 = new THREE.Vector3();
@@ -662,7 +755,7 @@ export async function createScene3D(host: HTMLElement, overlay: HTMLElement, map
 
   function trapVisual(t: Trap, obj: THREE.Object3D) {
     const ready = !t.disarmed && !t.spent && (t.cooldown <= 0 || t.type === "pit");
-    obj.visible = !(t.type === "mine" && t.spent);
+    obj.visible = !(t.type === "mine" && t.spent) && !(t.type === "bait" && t.spent && t.active <= 0);
     obj.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
@@ -678,6 +771,11 @@ export async function createScene3D(host: HTMLElement, overlay: HTMLElement, map
     for (const t of w.traps) {
       const obj = trapMeshes.get(t.id);
       if (obj) trapVisual(t, obj);
+      if (t.type === "bait" && t.active > 0) {
+        const el = labels.get("💰 줍는 중!", "lbl lbl-strong");
+        el.style.color = "#ffd23d";
+        place(el, t.pos, 46);
+      }
       if (t.disarmed) {
         const el = labels.get("해체됨", "lbl");
         el.style.color = "#b48cff";
@@ -770,13 +868,32 @@ export async function createScene3D(host: HTMLElement, overlay: HTMLElement, map
       const p = prev ? { x: prev.x + (a.pos.x - prev.x) * f.alpha, y: prev.y + (a.pos.y - prev.y) * f.alpha } : a.pos;
       e.group.visible = true;
       e.group.position.set(p.x, 0, p.y);
+      // 밀침·튕김: 살짝 떠오르며 진행 방향으로 기울어짐, 끝나면 착지 먼지
+      const forced = !!a.forced;
+      if (forced) {
+        const fdir = a.forced!.dir;
+        e.group.position.y = 10 + Math.min(10, a.forced!.remaining * 0.1);
+        e.group.rotation.set(fdir.y * 0.5, 0, -fdir.x * 0.5);
+      } else {
+        e.group.rotation.set(0, 0, 0);
+        if (wasForced.get(a.id)) {
+          fx.push({ kind: "ring", pos: { ...a.pos }, color: 0xc8c0b0, radius: 24, age: 0, life: 0.35 });
+          burst(a.pos, 0x8a8070, 4, 70, 4);
+        }
+      }
+      wasForced.set(a.id, forced);
+      if (prev) lastPos.set(a.id, prev);
       const mat = e.body.material as THREE.MeshLambertMaterial;
       const frozen = (a.status.frozen ?? 0) > 0;
       const wet = (a.status.wet ?? 0) > 0;
       const oil = (a.status.oil ?? 0) > 0;
       const burn = (a.status.burn ?? 0) > 0;
       mat.color.setHex(frozen ? 0xaee8ff : ADV_COLOR[a.type] ?? 0xffffff);
-      mat.emissive.setHex(burn ? 0x772200 : wet ? 0x10306a : oil ? 0x2a1a00 : 0x000000);
+      const fl = hitFlash.get(a.id) ?? 0;
+      if (fl > 0) hitFlash.set(a.id, fl - f.realDt);
+      mat.emissive.setHex(fl > 0 ? 0xffffff : burn ? 0x772200 : wet ? 0x10306a : oil ? 0x2a1a00 : 0x000000);
+      const sq = fl > 0 ? 1 + fl * 2.5 : 1;
+      e.body.scale.set(sq, 1 / sq, sq);
       const down = (a.status.knockdown ?? 0) > 0;
       e.body.rotation.z = down ? Math.PI / 2 : 0;
       e.body.position.y = down ? 10 : a.isBoss ? 25 : 16;
@@ -889,8 +1006,8 @@ export async function createScene3D(host: HTMLElement, overlay: HTMLElement, map
       // 통로 안에 머물기 (중심선에서 폭/2 - 12)
       const pr = project(map, next);
       const lim = map.def.width / 2 - 12;
-      const s = Math.max(10, Math.min(map.totalLength - 10, pr.s));
-      if (Math.abs(pr.offset) > lim || s !== pr.s) next = floorPoint(map, s, Math.max(-lim, Math.min(lim, pr.offset)));
+      const s = Math.max(10, Math.min(map.routes[pr.route].totalLength - 10, pr.s));
+      if (Math.abs(pr.offset) > lim || s !== pr.s) next = floorPoint(map, s, Math.max(-lim, Math.min(lim, pr.offset)), pr.route);
       return next;
     },
     pushEvents(events, w) {
@@ -908,12 +1025,42 @@ export async function createScene3D(host: HTMLElement, overlay: HTMLElement, map
           fx.push({ kind: "flash", pos: { x: cx, y: cy }, color: c, radius: 26 + targets.length * 6, age: 0, life: 0.35 });
           for (const a of targets) fx.push({ kind: "ring", pos: { ...a.pos }, color: c, radius: 26, age: 0, life: 0.5 });
           if (e.reaction === "electrocute") for (let i = 1; i < targets.length; i++) fx.push({ kind: "arc", pos: { ...targets[0].pos }, to: { ...targets[i].pos }, color: c, age: 0, life: 0.45 });
-          if (e.chain >= 3) shake = Math.min(1, 0.3 + e.chain * 0.06);
+          if (e.reaction !== "evaporate") {
+            burst({ x: cx, y: cy }, c, 8 + Math.min(6, targets.length * 2), 150 + Math.min(120, e.chain * 15));
+            kick(0.3 + Math.min(0.9, e.chain * 0.09));
+          }
+        } else if (e.type === "damage") {
+          if (e.amount >= 3) hitFlash.set(e.target, 0.1);
         } else if (e.type === "death") {
           const a = find(e.target);
-          if (a) fx.push({ kind: "ring", pos: { ...a.pos }, color: 0xffffff, radius: 20, age: 0, life: 0.45 });
+          if (!a) continue;
+          fx.push({ kind: "ring", pos: { ...a.pos }, color: 0xffffff, radius: 20, age: 0, life: 0.45 });
+          // 처치: 맞은 방향(밀리던 방향, 없으면 진행 반대쪽)으로 빙글 돌며 날아간다
+          const ent = advMeshes.get(a.id);
+          if (ent) {
+            const body = ent.body.clone();
+            body.material = (ent.body.material as THREE.Material).clone();
+            (body.material as THREE.MeshLambertMaterial).emissive.setHex(0x444444);
+            const holder = new THREE.Group();
+            holder.add(body);
+            holder.position.set(a.pos.x, 0, a.pos.y);
+            fxGroup.add(holder);
+            let dir = a.forced ? a.forced.dir : null;
+            if (!dir) {
+              const prev = lastPos.get(a.id);
+              const mx = prev ? a.pos.x - prev.x : 0;
+              const my = prev ? a.pos.y - prev.y : 0;
+              const l = Math.hypot(mx, my);
+              const ang = Math.random() * Math.PI * 2;
+              dir = l > 0.01 ? { x: -mx / l, y: -my / l } : { x: Math.cos(ang), y: Math.sin(ang) };
+            }
+            const sp = a.isBoss ? 90 : 170;
+            flyers.push({ obj: holder, vx: dir.x * sp, vy: a.isBoss ? 120 : 220, vz: dir.y * sp, spin: a.isBoss ? 4 : 11, age: 0, life: 0.75, gravity: 600 });
+          }
+          burst(a.pos, ADV_COLOR[a.type] ?? 0xffffff, 6, 120, 16);
         } else if (e.type === "leak") {
           fx.push({ kind: "flash", pos: corePos, color: 0xff3b3b, radius: 60, age: 0, life: 0.6 });
+          kick(0.35);
           fx.push({ kind: "text", pos: corePos, color: 0xff5e5e, text: `코어 -${e.coreDamage}`, size: 18, age: 0, life: 1.1 });
         } else if (e.type === "trap") {
           const tr = w.traps.find((t) => t.id === e.trap);
@@ -923,9 +1070,23 @@ export async function createScene3D(host: HTMLElement, overlay: HTMLElement, map
           else if (e.note?.startsWith("폭발")) {
             fx.push({ kind: "flash", pos: { ...tr.pos }, color: 0xff6b3d, radius: TRAPS.mine.radius, age: 0, life: 0.45 });
             fx.push({ kind: "text", pos: { ...tr.pos }, color: 0xffb36b, text: e.note.replace("폭발 ", "💥 "), size: 16, age: 0, life: 1.1 });
-            shake = Math.max(shake, 0.6);
-          } else if (tr.type === "coil") fx.push({ kind: "ring", pos: { ...tr.pos }, color: 0x7fd4ff, radius: TRAPS.coil.radius, age: 0, life: 0.3 });
-          else if (tr.type === "crusher" || tr.type === "spring") fx.push({ kind: "ring", pos: { ...tr.pos }, color: 0xffcc3d, radius: 36, age: 0, life: 0.35 });
+            burst(tr.pos, 0xff8a3d, 14, 220, 8);
+            kick(0.9);
+          } else if (tr.type === "coil") {
+            fx.push({ kind: "ring", pos: { ...tr.pos }, color: 0x7fd4ff, radius: TRAPS.coil.radius, age: 0, life: 0.3 });
+            kick(0.25);
+          } else if (tr.type === "crusher" || tr.type === "spring") {
+            fx.push({ kind: "ring", pos: { ...tr.pos }, color: 0xffcc3d, radius: 36, age: 0, life: 0.35 });
+            if (tr.type === "crusher") {
+              // 판이 쾅: 판 앞에 먼지 · 파편
+              const front = { x: tr.pos.x + tr.facing.x * 30, y: tr.pos.y + tr.facing.y * 30 };
+              burst(front, 0xb0a080, 8, 120, 20);
+            }
+            kick(0.45);
+          } else if (tr.type === "bait") {
+            fx.push({ kind: "text", pos: { ...tr.pos }, color: 0xffd23d, text: "💰 금화다!", size: 15, age: 0, life: 1.1 });
+            burst(tr.pos, 0xffd23d, 8, 90, 10);
+          }
         } else if (e.type === "heal") {
           const a = find(e.source);
           if (a) {
@@ -944,6 +1105,11 @@ export async function createScene3D(host: HTMLElement, overlay: HTMLElement, map
     clearFx() {
       for (const e of fx) if (e.obj) fxGroup.remove(e.obj);
       fx = [];
+      for (const p of flyers) fxGroup.remove(p.obj);
+      flyers = [];
+      hitFlash.clear();
+      wasForced.clear();
+      lastPos.clear();
     },
     frame(f) {
       labels.begin();
@@ -971,8 +1137,23 @@ export async function createScene3D(host: HTMLElement, overlay: HTMLElement, map
         installRing.visible = f.view === "owner" && !!f.ghost;
         installRing.position.set(f.owner.x, 1.4, f.owner.y);
         pathGroup.visible = true;
+        const rp = f.routePlan;
+        routeDash.forEach((m, ri) => {
+          const on = !rp || map.routes.length < 2 || ri === rp.pick || (rp.split && ri === rp.other);
+          m.color.setHex(on && rp && map.routes.length > 1 ? 0xffd23d : 0x9fb0ff);
+          m.opacity = on ? (rp && map.routes.length > 1 ? 0.75 : 0.35) : 0.12;
+        });
+        if (rp && map.routes.length > 1 && f.view === "overview") {
+          map.routes.forEach((r, ri) => {
+            const on = ri === rp.pick || (rp.split && ri === rp.other);
+            const el = labels.get(on ? `${r.name} · 파티 예상 ▶` : r.name, `lbl ${on ? "lbl-strong" : ""}`);
+            el.style.color = on ? "#ffd23d" : "#7f8bb8";
+            place(el, routeLabelAt[ri], 4);
+          });
+        }
       }
       stepFx(f.realDt);
+      stepFlyers(f.realDt);
       setCamera(f);
       labels.end();
       renderer.render(scene, camera);

@@ -273,11 +273,12 @@ for (const recipe of recipes) {
     const a = wallAnchor(map, s, off > 0 ? "left" : "right");
     return { uid: uid++, type, pos: floorPoint(map, s, off), facing: a.facing };
   };
+  // 갈라진 회랑: 두 갈래가 모두 지나는 곳은 입구 쪽 목(s 70~190)과 코어 쪽 목(s 1110~1270)뿐
   const layouts: [string, PlacedPiece[]][] = [
-    ["물의 군주 시작 조각만 (용량 4)", [Wl("waterPipe", 520, "left"), Wl("coil", 600, "right"), Fl("slime", 640)]],
-    ["기폭만 (코일2·화염·지뢰)", [Wl("coil", 500, "left"), Wl("coil", 700, "right"), Wl("flameTurret", 850, "left"), Fl("mine", 600)]],
-    ["반응 1종 (감전 ×2 지대)", [Wl("waterPipe", 520, "left"), Wl("coil", 600, "right"), Fl("slime", 640), Wl("waterPipe", 900, "right"), Wl("coil", 960, "left")]],
-    ["반응 2종+ (감전 + 벽꿍 + 밀집 지뢰)", [Wl("waterPipe", 520, "left"), Wl("coil", 600, "right"), Fl("slime", 640), Fl("spring", 700, 25), Fl("mine", 760), Wl("waterPipe", 900, "right")]],
+    ["물의 군주 시작 조각만 (용량 5, 미끼 포함)", [Wl("waterPipe", 1130, "left"), Wl("coil", 1190, "right"), Fl("slime", 1175), Fl("bait", 1140)]],
+    ["기폭만 (코일2·화염·지뢰)", [Wl("coil", 1120, "left"), Wl("coil", 1200, "right"), Wl("flameTurret", 150, "left"), Fl("mine", 1160)]],
+    ["반응 1종 (감전 ×2 지대)", [Wl("waterPipe", 1130, "left"), Wl("coil", 1190, "right"), Fl("slime", 1175), Wl("waterPipe", 110, "left"), Wl("coil", 170, "right")]],
+    ["반응 2종+ (감전 + 미끼로 세우고 지뢰 + 벽꿍)", [Wl("waterPipe", 1130, "left"), Wl("coil", 1190, "right"), Fl("slime", 1175), Fl("bait", 1140), Fl("mine", 1220), Fl("spring", 140, 25)]],
   ];
   for (const manualBot of [false, true]) {
   console.log(manualBot ? "  ── 수동 발동 (봇: 맞으면 바로 누름) ──" : "  ── 자동 발동 ──");

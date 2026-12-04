@@ -181,6 +181,19 @@ function stepTrap(world: World, trap: Trap, dt: number): void {
       }
       break;
     }
+    case "bait": {
+      // 금화 미끼: 처음 닿은 모험가가 줍기 시작 → 반경 안 전원 1.5초 멈춤 (웨이브당 1회)
+      if (!trap.spent) {
+        if (!advs.some((a) => !a.forced && distance(a.pos, trap.pos) <= def.triggerRadius + a.radius)) break;
+        trap.spent = true;
+        trap.active = def.duration!;
+        fired(world, trap, "줍기");
+      }
+      if (trap.active > 0) {
+        for (const a of advs) if (!a.forced && distance(a.pos, trap.pos) <= def.radius) a.loot = Math.max(a.loot, dt * 2);
+      }
+      break;
+    }
     case "pit":
       break;
   }

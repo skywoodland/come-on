@@ -6,7 +6,7 @@ import { distance, distanceToSegment, normalize, raySegment, type Vec2 } from "@
 import { TRAPS } from "@/game/data/traps";
 import { MONSTERS, OGRE_SLAM_DISTANCE } from "@/game/data/units";
 import { ADVENTURER_RADIUS } from "@/game/data/units";
-import { floorPoint, normalAt, project, wallAnchor } from "@/game/sim/nav";
+import { floorPoint, nearestWall, normalAt, project, routeLength, wallAnchor } from "@/game/sim/nav";
 import { isTrap, type PlacedPiece } from "@/game/sim/wave";
 import type { MapRuntime, PieceId, ReactionId } from "@/game/sim/types";
 
@@ -56,22 +56,23 @@ export interface Candidate {
 function rawSnap(map: MapRuntime, type: PieceId, p: Vec2, facingHint?: Vec2): { pos: Vec2; facing: Vec2; zone: PlaceZone } {
   const half = map.def.width / 2;
   const pr = project(map, p);
-  const s = Math.max(END_MARGIN, Math.min(map.totalLength - END_MARGIN, pr.s));
+  const r = pr.route;
+  const s = Math.max(END_MARGIN, Math.min(routeLength(map, r) - END_MARGIN, pr.s));
   const zones = pieceDef(type).zones;
   const both = zones.includes("FLOOR") && zones.includes("WALL");
   // 전기 코일처럼 둘 다 되는 조각: 벽 가까이(가장자리 18px)면 벽, 아니면 바닥
   const wantWall = zones.includes("WALL") && (!both || Math.abs(pr.offset) > half - 18);
   if (wantWall) {
-    const a = wallAnchor(map, s, pr.offset >= 0 ? "left" : "right");
+    const a = wallAnchor(map, s, pr.offset >= 0 ? "left" : "right", r);
     return { pos: a.pos, facing: a.facing, zone: "WALL" };
   }
   const fp = footprint(type);
   const off = Math.max(-(half - fp), Math.min(half - fp, pr.offset));
-  const pos = floorPoint(map, s, off);
+  const pos = floorPoint(map, s, off, r);
   let facing = facingHint ?? { x: 1, y: 0 };
   if (!facingHint) {
     // 스프링 기본 방향: 통로를 가로질러 먼 벽 쪽 (벽꿍)
-    const n = normalAt(map, s);
+    const n = normalAt(map, s, r);
     facing = off > 0 ? { x: -n.x, y: -n.y } : n;
   }
   return { pos, facing: normalize(facing), zone: "FLOOR" };
@@ -96,13 +97,16 @@ export function blocksPath(map: MapRuntime, layout: PlacedPiece[], extra?: { pos
   if (extra?.type === "pit") pits.push(extra.pos);
   if (pits.length < 2 && !extra) return false;
   const half = map.def.width / 2 - ADVENTURER_RADIUS;
-  const pr = pits.map((p) => project(map, p));
+  // 단면 검사는 그 구덩이가 놓인 경로 기준 (다른 경로 구덩이는 각자 따로)
+  const routeOf = pits.map((p) => project(map, p).route);
+  const pr = pits.map((p, i) => ({ ...project(map, p, routeOf[i]), i }));
   const r = TRAPS.pit.radius;
   const pad = ADVENTURER_RADIUS + 4;
   for (const c of pr) {
     for (let s = c.s - r; s <= c.s + r; s += 4) {
       const blocked: [number, number][] = [];
       for (const q of pr) {
+        if (routeOf[q.i] !== routeOf[c.i]) continue;
         const ds = Math.abs(s - q.s);
         if (ds >= r) continue;
         const hc = Math.sqrt(r * r - ds * ds);
@@ -139,7 +143,9 @@ export function snapPiece(
 ): Candidate {
   const first = rawSnap(map, type, p, facingHint);
   const others = layout.filter((o) => o.uid !== ignoreUid);
+  // 갈림길 근처: 한 경로의 벽 자리가 다른 갈래 통로 안이면 실제 벽이 아니다
   const good = (c: { pos: Vec2; zone: PlaceZone }) =>
+    (c.zone !== "WALL" || nearestWall(map, c.pos).dist < 3) &&
     !overlaps(map, type, c.pos, c.zone, others) && !(type === "pit" && blocksPath(map, others, { pos: c.pos, type }));
 
   if (good(first)) return { type, ...first, ok: true, nudged: false };
@@ -192,6 +198,7 @@ export function effectArea(p: { type: PieceId; pos: Vec2; facing: Vec2 }): Area 
     case "vortex":
     case "pit":
     case "rockfall":
+    case "bait":
       return { shape: "circle", c: p.pos, r: TRAPS[p.type].radius };
     case "flameTurret":
     case "frostVent":
@@ -322,6 +329,12 @@ export function comboLinks(map: MapRuntime, layout: PlacedPiece[]): ComboLink[] 
         const reach = a.type === "spider" ? MONSTERS.spider.engageRange : MONSTERS[a.type as "slime" | "ogre"].engageRange + 30;
         const target = b.type === "crusher" ? { x: b.pos.x + b.facing.x * 40, y: b.pos.y + b.facing.y * 40 } : b.pos;
         if (distance(a.pos, target) <= reach) add(a, b, "hold", b.type === "mine" ? "✋💣 묶고 폭발" : "✋➜ 묶고 밀기");
+      }
+      // 금화 미끼로 세워 두기 → 밀기/폭발/방전
+      if (a.type === "bait" && (b.type === "crusher" || b.type === "spring" || b.type === "mine" || b.type === "coil")) {
+        const target = b.type === "crusher" ? { x: b.pos.x + b.facing.x * 40, y: b.pos.y + b.facing.y * 40 } : b.pos;
+        const reach = TRAPS.bait.radius + (b.type === "coil" ? TRAPS.coil.radius - 20 : b.type === "mine" ? TRAPS.mine.radius - 20 : 10);
+        if (distance(a.pos, target) <= reach) add(a, b, "hold", b.type === "mine" ? "💰💣 세우고 폭발" : b.type === "coil" ? "💰⚡ 세우고 방전" : "💰➜ 세우고 밀기");
       }
       // 오우거 강타 → 구덩이
       if (a.type === "ogre" && b.type === "pit" && distance(a.pos, b.pos) <= OGRE_SLAM_DISTANCE + MONSTERS.ogre.engageRange) add(a, b, "fall", "👊🕳 낙하");
