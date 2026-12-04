@@ -1,26 +1,37 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
+@theme {
+  --color-void: #0a0a0c;
+  --color-dungeon-900: #0f1424;
+  --color-dungeon-800: #161d33;
+  --color-dungeon-700: #222b48;
+  --color-dungeon-500: #3c4a78;
+  --color-ember: #ff7a3d;
+  --color-spark: #5fe3ff;
+  --color-role-setup: #4c8dff;
+  --color-role-move: #ffcc3d;
+  --color-role-detonate: #ff4d5e;
+  --font-sans: system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
+html,
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  margin: 0;
+  height: 100%;
+  background: var(--color-void);
+  color: #e8ecff;
+  font-family: var(--font-sans);
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+}
+
+/* 세로로 들면 회전 안내 (SPEC §2) */
+.rotate-hint {
+  display: none;
+}
+@media (orientation: portrait) and (max-width: 900px) {
+  .rotate-hint {
+    display: flex;
+  }
 }
