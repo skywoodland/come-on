@@ -44,6 +44,7 @@ export function createWorld(mapDef: MapDef, seed: number | string): World {
     reactionDepth: 0,
     gold: 0,
     powerCooldown: 0,
+    manual: false,
   };
 }
 

@@ -13,7 +13,7 @@ import { stepAdventurer, stepMonster, updateProgress } from "./ai";
 import { keepInside, separate, startForced, stepForced, stepPull } from "./physics";
 import { applyStatus, crowdExplosion, dealDamage, hasStatus, igniteOverlapping } from "./reactions";
 import { addTerrain, DT, emit } from "./world";
-import type { Adventurer, StatusKind, Trap, World } from "./types";
+import type { Adventurer, StatusKind, Trap, TrapId, World } from "./types";
 import { DISABLE_STATUSES } from "./types";
 import { COMMANDER } from "@/game/data/units";
 import { WATER_LORD } from "@/game/data/owners";
@@ -62,6 +62,8 @@ function stepTrap(world: World, trap: Trap, dt: number): void {
   if (trap.disarmed) return;
   const advs = live(world);
   const ready = trap.cooldown <= 0;
+  // 수동 함정은 플레이어 입력(fireTrap)으로만 발동 (SPEC §6.2). world.manual=false 면 예전처럼 자동
+  const manual = world.manual && MANUAL_TRAPS.includes(trap.type);
 
   switch (trap.type) {
     case "waterPipe": {
@@ -93,31 +95,14 @@ function stepTrap(world: World, trap: Trap, dt: number): void {
       break;
     }
     case "crusher": {
-      if (!ready) break;
-      const along = { x: -trap.facing.y, y: trap.facing.x };
-      const width = world.map.def.width;
+      if (!ready || manual) break;
       // 판 정면 띠: 가운데(triggerRadius)에 들어오면 발동, 판 폭(radius) 안 전원을 민다
-      const inStrip = (a: Adventurer, half: number) => {
-        const rx = a.pos.x - trap.pos.x;
-        const ry = a.pos.y - trap.pos.y;
-        const al = Math.abs(rx * along.x + ry * along.y);
-        const depth = rx * trap.facing.x + ry * trap.facing.y;
-        return al <= half && depth >= 0 && depth <= width;
-      };
-      if (!advs.some((a) => !a.forced && inStrip(a, def.triggerRadius))) break;
-      const strip = advs.filter((a) => !a.forced && inStrip(a, def.radius));
-      trap.cooldown = def.cooldown;
-      fired(world, trap, `${strip.length}명`);
-      // 함께 밀리는 적끼리는 볼링으로 치지 않는다
-      const batch = strip.map((a) => a.id);
-      for (const a of strip) {
-        dealDamage(world, a, def.damage!, "impact", "압착 벽");
-        if (a.alive) startForced(a, trap.facing, def.pushDistance!, "push", undefined, batch);
-      }
+      if (!advs.some((a) => !a.forced && crusherStrip(world, trap, a, def.triggerRadius))) break;
+      fireCrusher(world, trap);
       break;
     }
     case "spring": {
-      if (!ready) break;
+      if (!ready || manual) break;
       const a = advs.find((x) => !x.forced && distance(x.pos, trap.pos) <= def.triggerRadius + x.radius);
       if (!a) break;
       trap.cooldown = def.cooldown;
@@ -138,17 +123,9 @@ function stepTrap(world: World, trap: Trap, dt: number): void {
       break;
     }
     case "coil": {
-      if (!ready) break;
-      const inRange = advs.filter((a) => distance(a.pos, trap.pos) <= def.radius);
-      if (inRange.length === 0) break;
-      // 젖은 적 우선, 그다음 가장 가까운 적 (결정적: 같은 거리면 id 순)
-      const wet = inRange.filter((a) => hasStatus(a, "wet"));
-      const pool = wet.length > 0 ? wet : inRange;
-      let target = pool[0];
-      for (const a of pool) if (distance(a.pos, trap.pos) < distance(target.pos, trap.pos)) target = a;
-      trap.cooldown = def.cooldown;
-      fired(world, trap);
-      dealDamage(world, target, def.damage!, "electric", "전기 코일");
+      if (!ready || manual) break;
+      if (!advs.some((a) => distance(a.pos, trap.pos) <= def.radius)) break;
+      fireCoil(world, trap);
       break;
     }
     case "flameTurret": {
@@ -172,7 +149,7 @@ function stepTrap(world: World, trap: Trap, dt: number): void {
     case "mine": {
       if (trap.spent) break;
       if (trap.fuse < 0) {
-        if (advs.some((a) => distance(a.pos, trap.pos) <= def.triggerRadius + a.radius)) {
+        if (!manual && advs.some((a) => distance(a.pos, trap.pos) <= def.triggerRadius + a.radius)) {
           trap.fuse = def.fuse!;
           fired(world, trap, "신관 작동");
         }
@@ -188,7 +165,7 @@ function stepTrap(world: World, trap: Trap, dt: number): void {
     }
     case "rockfall": {
       if (trap.fuse < 0) {
-        if (ready && advs.some((a) => distance(a.pos, trap.pos) <= def.triggerRadius)) {
+        if (ready && !manual && advs.some((a) => distance(a.pos, trap.pos) <= def.triggerRadius)) {
           trap.fuse = def.fuse!;
           trap.cooldown = def.cooldown;
           fired(world, trap, "예고");
@@ -232,6 +209,130 @@ function tickStatuses(world: World, dt: number): void {
       if (v <= 0) delete a.status[k];
       else a.status[k] = v;
     }
+  }
+}
+
+// ───────────────────────── 직접 발동 (SPEC §6.2) ─────────────────────────
+
+/** 수동으로 발동하는 함정 (터뜨리는 함정). 세팅 함정은 항상 자동 */
+export const MANUAL_TRAPS: readonly TrapId[] = ["crusher", "spring", "coil", "mine", "rockfall"];
+/** 수동 스프링은 발판 위 판정을 조금 넉넉하게 (타이밍 여유) */
+const MANUAL_SPRING_REACH = 24;
+
+function crusherStrip(world: World, trap: Trap, a: Adventurer, half: number): boolean {
+  const along = { x: -trap.facing.y, y: trap.facing.x };
+  const rx = a.pos.x - trap.pos.x;
+  const ry = a.pos.y - trap.pos.y;
+  const al = Math.abs(rx * along.x + ry * along.y);
+  const depth = rx * trap.facing.x + ry * trap.facing.y;
+  return al <= half && depth >= 0 && depth <= world.map.def.width;
+}
+
+function fireCrusher(world: World, trap: Trap): void {
+  const def = TRAPS.crusher;
+  const strip = live(world).filter((a) => !a.forced && crusherStrip(world, trap, a, def.radius));
+  trap.cooldown = def.cooldown;
+  fired(world, trap, `${strip.length}명`);
+  // 함께 밀리는 적끼리는 볼링으로 치지 않는다
+  const batch = strip.map((a) => a.id);
+  for (const a of strip) {
+    dealDamage(world, a, def.damage!, "impact", "압착 벽");
+    if (a.alive) startForced(a, trap.facing, def.pushDistance!, "push", undefined, batch);
+  }
+}
+
+function coilTarget(world: World, trap: Trap): Adventurer | undefined {
+  const inRange = live(world).filter((a) => distance(a.pos, trap.pos) <= TRAPS.coil.radius);
+  if (inRange.length === 0) return undefined;
+  // 젖은 적 우선, 그다음 가장 가까운 적 (결정적: 같은 거리면 id 순)
+  const wet = inRange.filter((a) => hasStatus(a, "wet"));
+  const pool = wet.length > 0 ? wet : inRange;
+  let target = pool[0];
+  for (const a of pool) if (distance(a.pos, trap.pos) < distance(target.pos, trap.pos)) target = a;
+  return target;
+}
+
+function fireCoil(world: World, trap: Trap): void {
+  const target = coilTarget(world, trap);
+  trap.cooldown = TRAPS.coil.cooldown;
+  fired(world, trap, target ? undefined : "헛방");
+  if (target) dealDamage(world, target, TRAPS.coil.damage!, "electric", "전기 코일");
+}
+
+function springTarget(world: World, trap: Trap): Adventurer | undefined {
+  let best: Adventurer | undefined;
+  let bestD = MANUAL_SPRING_REACH;
+  for (const a of live(world)) {
+    if (a.forced) continue;
+    const d = distance(a.pos, trap.pos) - a.radius;
+    if (d <= bestD) {
+      best = a;
+      bestD = d;
+    }
+  }
+  return best;
+}
+
+/** 지금 누르면 몇 명이 맞는지 (버튼 강조용). 0 = 헛방 */
+export function manualHits(world: World, trap: Trap): number {
+  if (trap.disarmed || trap.spent) return 0;
+  const advs = live(world);
+  switch (trap.type) {
+    case "crusher":
+      return advs.filter((a) => !a.forced && crusherStrip(world, trap, a, TRAPS.crusher.radius)).length;
+    case "spring":
+      return springTarget(world, trap) ? 1 : 0;
+    case "coil":
+      return coilTarget(world, trap) ? 1 + advs.filter((a) => hasStatus(a, "wet") && distance(a.pos, trap.pos) <= TRAPS.coil.radius + 60).length : 0;
+    case "mine":
+      return advs.filter((a) => distance(a.pos, trap.pos) <= TRAPS.mine.radius + a.radius).length;
+    case "rockfall":
+      return advs.filter((a) => distance(a.pos, trap.pos) <= TRAPS.rockfall.radius + a.radius + 20).length;
+    default:
+      return 0;
+  }
+}
+
+/** 발동할 수 있는 상태인지 (쿨다운·1회용·해체·낙석 예고 중) */
+export function manualReady(trap: Trap): boolean {
+  if (trap.disarmed || trap.spent) return false;
+  if (trap.type === "mine") return trap.fuse < 0;
+  if (trap.type === "rockfall") return trap.fuse < 0 && trap.cooldown <= 0;
+  return trap.cooldown <= 0;
+}
+
+/** 플레이어가 수동 함정을 발동. 발동했으면 true */
+export function fireTrap(world: World, trapId: number): boolean {
+  const trap = world.traps.find((t) => t.id === trapId);
+  if (!trap || !MANUAL_TRAPS.includes(trap.type) || !manualReady(trap)) return false;
+  switch (trap.type) {
+    case "crusher":
+      fireCrusher(world, trap);
+      return true;
+    case "spring": {
+      const a = springTarget(world, trap);
+      trap.cooldown = TRAPS.spring.cooldown;
+      fired(world, trap, a ? undefined : "헛방");
+      if (a) startForced(a, trap.facing, TRAPS.spring.pushDistance!, "fling");
+      return true;
+    }
+    case "coil":
+      fireCoil(world, trap);
+      return true;
+    case "mine": {
+      // 원격 기폭: 신관 없이 즉시 폭발
+      trap.spent = true;
+      const { hits, bonus } = crowdExplosion(world, trap.pos, TRAPS.mine.radius, TRAPS.mine.damage!, "impact", "지뢰");
+      fired(world, trap, `폭발 ${hits}명 +${Math.round(bonus * 100)}%`);
+      return true;
+    }
+    case "rockfall":
+      trap.fuse = TRAPS.rockfall.fuse!;
+      trap.cooldown = TRAPS.rockfall.cooldown;
+      fired(world, trap, "예고");
+      return true;
+    default:
+      return false;
   }
 }
 

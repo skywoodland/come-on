@@ -222,4 +222,6 @@ export interface World {
   gold: number;
   /** 주인 권능 남은 쿨다운 초 */
   powerCooldown: number;
+  /** 수동 함정을 플레이어 입력으로만 발동 (false = 자동 발동 설정·헤드리스 검증) */
+  manual: boolean;
 }

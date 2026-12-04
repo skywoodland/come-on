@@ -107,9 +107,10 @@ export interface WaveRun {
 }
 
 /** 배치 → 웨이브 월드. 몬스터는 완전 회복, 함정은 재장전된 상태로 시작 (SPEC §1.2) */
-export function startWave(mapDef: MapDef, layout: PlacedPiece[], plan: WavePlan, seed: number | string, coreHp: number): WaveRun {
+export function startWave(mapDef: MapDef, layout: PlacedPiece[], plan: WavePlan, seed: number | string, coreHp: number, manual = false): WaveRun {
   const world = createWorld(mapDef, `${seed}:wave:${plan.w}`);
   world.coreHp = coreHp;
+  world.manual = manual;
   for (const p of [...layout].sort((a, b) => a.uid - b.uid)) {
     if (isTrap(p.type)) placeTrap(world, p.type, p.pos, normalize(p.facing));
     else placeMonster(world, p.type as MonsterId, p.pos);
