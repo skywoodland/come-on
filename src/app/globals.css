@@ -55,3 +55,53 @@ body {
 .banner-in {
   animation: banner-in 1.2s ease-out forwards;
 }
+
+/* 3D 위 DOM 라벨 (src/game/render3d/scene.ts) */
+.lbl {
+  font-size: 11px;
+  font-weight: 800;
+  text-shadow: 0 0 3px #000, 0 0 3px #000, 0 1px 2px #000;
+}
+.lbl-strong {
+  font-size: 13px;
+}
+.lbl-name {
+  font-size: 9px;
+  font-weight: 600;
+  opacity: 0.8;
+}
+.lbl-icon {
+  font-size: 10px;
+}
+.fx-text {
+  font-weight: 900;
+  text-shadow: 0 0 4px #000, 0 0 4px #000, 0 2px 2px #000;
+}
+.hpbar {
+  height: 4px;
+  background: rgba(0, 0, 0, 0.7);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.hpbar i {
+  display: block;
+  height: 100%;
+}
+.trap-badge {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  color: #0a0a0c;
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 16px;
+  text-align: center;
+  box-shadow: 0 0 0 2px #0a0a0c;
+}
+.trap-badge-hot {
+  animation: badge-pulse 0.5s ease-in-out infinite alternate;
+}
+@keyframes badge-pulse {
+  from { box-shadow: 0 0 0 2px #0a0a0c, 0 0 0 4px rgba(255, 255, 255, 0.8); }
+  to { box-shadow: 0 0 0 2px #0a0a0c, 0 0 12px 6px rgba(255, 255, 255, 0.9); }
+}

@@ -11,7 +11,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAP_STRATUM1, MAP_TESTBED } from "../src/game/data/maps";
 import { REACTION_NAME } from "../src/game/data/reactions";
-import { buildMap, createWorld, DT, floorPoint, placeMonster, placeTrap, planWave, run, spawnAdventurer, startWave, step, stepWave, wallAnchor, waveResult, WAVES_PER_STRATUM } from "../src/game/sim";
+import { buildMap, createWorld, fireTrap, manualHits, manualReady, DT, floorPoint, placeMonster, placeTrap, planWave, run, spawnAdventurer, startWave, step, stepWave, wallAnchor, waveResult, WAVES_PER_STRATUM } from "../src/game/sim";
 import type { AdventurerId, PieceId, PlacedPiece, ReactionId, SimEvent, World } from "../src/game/sim";
 
 // 시험장: 직선 통로, 중심 y=260, 벽 y=200(왼쪽=위) / 320(오른쪽=아래). 진행도 s = x + 20
@@ -279,6 +279,8 @@ for (const recipe of recipes) {
     ["반응 1종 (감전 ×2 지대)", [Wl("waterPipe", 520, "left"), Wl("coil", 600, "right"), Fl("slime", 640), Wl("waterPipe", 900, "right"), Wl("coil", 960, "left")]],
     ["반응 2종+ (감전 + 벽꿍 + 밀집 지뢰)", [Wl("waterPipe", 520, "left"), Wl("coil", 600, "right"), Fl("slime", 640), Fl("spring", 700, 25), Fl("mine", 760), Wl("waterPipe", 900, "right")]],
   ];
+  for (const manualBot of [false, true]) {
+  console.log(manualBot ? "  ── 수동 발동 (봇: 맞으면 바로 누름) ──" : "  ── 자동 발동 ──");
   for (const [name, layout] of layouts) {
     const lines: string[] = [];
     let coreSum = 0;
@@ -287,8 +289,12 @@ for (const recipe of recipes) {
       let core = 15;
       const per: string[] = [];
       for (let w = 0; w < WAVES_PER_STRATUM && core > 0; w++) {
-        const r0 = startWave(MAP_STRATUM1, layout, planWave(w, seed), seed, core);
-        while (!r0.done) stepWave(r0);
+        const r0 = startWave(MAP_STRATUM1, layout, planWave(w, seed), seed, core, manualBot);
+        while (!r0.done) {
+          // 수동 모드 봇: 준비된 수동 함정을 "맞는 순간" 바로 누른다 (사람이 낼 수 있는 하한 근사)
+          if (manualBot) for (const t of r0.world.traps) if (manualReady(t) && manualHits(r0.world, t) > 0) fireTrap(r0.world, t.id);
+          stepWave(r0);
+        }
         const r = waveResult(r0);
         core -= r.coreDamage;
         per.push(`${r.kills}/${r.kills + r.leaks}${r.bossKilled ? "★" : ""}`);
@@ -299,6 +305,7 @@ for (const recipe of recipes) {
     }
     console.log(`  ${name}: 클리어 ${clears}/3, 평균 남은 코어 ${(coreSum / 3).toFixed(1)}`);
     console.log(`      ${lines.join(" | ")}`);
+  }
   }
 }
 

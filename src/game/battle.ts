@@ -3,7 +3,7 @@
  * 시간 배율은 "실제 시간 → 틱 수" 변환에만 쓰이므로 sim 결과(결정성)에 영향이 없다.
  */
 import { DT } from "@/game/sim/world";
-import { castPower } from "@/game/sim/tick";
+import { castPower, fireTrap } from "@/game/sim/tick";
 import { planWave, startWave, stepWave, waveResult, type PlacedPiece, type WavePlan, type WaveRun, type WaveResult } from "@/game/sim/wave";
 import type { MapDef, SimEvent, Vec2 } from "@/game/sim/types";
 
@@ -15,6 +15,10 @@ export class Battle {
   speed: 1 | 2 = 1;
   paused = false;
   aiming = false;
+  /** 함정 버튼을 누르고 있는 동안 시간 0.5배 (SPEC §6.2) */
+  holding = false;
+  /** 플레이어 입력 기록 (틱, 함정 id) — 리플레이·데일리 검증용 */
+  inputs: { tick: number; trap?: number; power?: Vec2 }[] = [];
   acc = 0;
   prevPos = new Map<number, Vec2>();
   private cursor = 0;
@@ -25,7 +29,7 @@ export class Battle {
   rage = 0;
   ended = false;
 
-  constructor(mapDef: MapDef, layout: PlacedPiece[], w: number, seed: string, core: number, preview = false) {
+  constructor(mapDef: MapDef, layout: PlacedPiece[], w: number, seed: string, core: number, preview = false, manual = true) {
     this.preview = preview;
     const plan: WavePlan = preview
       ? {
@@ -35,7 +39,7 @@ export class Battle {
           entries: [-30, 0, 30].map((lane) => ({ at: 0, type: "warrior", lane, traits: [], boss: false, hpScale: 40, atkScale: 0 })),
         }
       : planWave(w, seed);
-    this.run = startWave(mapDef, layout, plan, preview ? `${seed}:preview` : seed, core);
+    this.run = startWave(mapDef, layout, plan, preview ? `${seed}:preview` : seed, core, manual);
   }
 
   get world() {
@@ -47,6 +51,7 @@ export class Battle {
     let s = this.speed;
     if (this.slowLeft > 0) s *= this.slowFactor;
     if (this.aiming) s *= 0.3;
+    else if (this.holding) s *= 0.5;
     return s;
   }
 
@@ -95,7 +100,15 @@ export class Battle {
   }
 
   cast(pos: Vec2): boolean {
-    return castPower(this.world, pos);
+    const ok = castPower(this.world, pos);
+    if (ok) this.inputs.push({ tick: this.world.tick, power: { ...pos } });
+    return ok;
+  }
+
+  fire(trapId: number): boolean {
+    const ok = fireTrap(this.world, trapId);
+    if (ok) this.inputs.push({ tick: this.world.tick, trap: trapId });
+    return ok;
   }
 
   result(): WaveResult {
