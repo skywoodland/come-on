@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 /** Vercel 연결 후 배포 주소로 바꾼다 (스타터 1부 3단계) */
-export const SITE_URL = "https://come-on.vercel.app";
+export const SITE_URL = "https://come-on-ashen.vercel.app";
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
