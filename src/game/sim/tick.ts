@@ -1,0 +1,275 @@
+/**
+ * 고정 30Hz 틱. step(world) 한 번 = 1/30초. 렌더는 world 를 읽기만 한다.
+ *
+ * 한 틱의 순서 (바꾸면 리플레이·레시피 결과가 달라지므로 신중히):
+ *  1. 시간·연쇄 타이머   2. 함정   3. 지형 → 상태   4. 몬스터
+ *  5. 모험가 (강제 이동 / 끌어당김 / 걷기)   6. 겹침 해소·통로 안 유지·진행도
+ *  7. 상태 지속 피해·감소   8. 지형 수명
+ */
+import { distance, distanceToSegment, type Vec2 } from "@/lib/geometry";
+import { TRAPS } from "@/game/data/traps";
+import { TUNING } from "@/game/data/reactions";
+import { stepAdventurer, stepMonster, updateProgress } from "./ai";
+import { keepInside, separate, startForced, stepForced, stepPull } from "./physics";
+import { applyStatus, crowdExplosion, dealDamage, hasStatus, igniteOverlapping } from "./reactions";
+import { addTerrain, DT, emit } from "./world";
+import type { Adventurer, StatusKind, Trap, World } from "./types";
+
+export function inCone(origin: Vec2, facing: Vec2, range: number, halfAngleDeg: number, p: Vec2, pad = 0): boolean {
+  const dx = p.x - origin.x;
+  const dy = p.y - origin.y;
+  const d = Math.hypot(dx, dy);
+  if (d > range + pad) return false;
+  if (d <= pad) return true;
+  return (dx * facing.x + dy * facing.y) / d >= Math.cos((halfAngleDeg * Math.PI) / 180);
+}
+
+/** 원(지형)이 부채꼴과 겹치는지: 중심이 부채꼴 안이거나, 부채꼴 가장자리 선분이 원에 닿음 */
+export function circleTouchesCone(origin: Vec2, facing: Vec2, range: number, halfAngleDeg: number, c: Vec2, r: number): boolean {
+  if (distance(origin, c) > range + r) return false;
+  if (inCone(origin, facing, range, halfAngleDeg, c)) return true;
+  const h = (halfAngleDeg * Math.PI) / 180;
+  for (const sgn of [1, -1]) {
+    const cos = Math.cos(h * sgn);
+    const sin = Math.sin(h * sgn);
+    const edge = { x: origin.x + (facing.x * cos - facing.y * sin) * range, y: origin.y + (facing.x * sin + facing.y * cos) * range };
+    if (distanceToSegment(c, origin, edge) <= r) return true;
+  }
+  return false;
+}
+
+/** 급수관 웅덩이 중심: 벽에서 앞쪽으로 */
+export function pipePondCenter(trap: Trap): Vec2 {
+  const r = TRAPS.waterPipe.radius;
+  return { x: trap.pos.x + trap.facing.x * r * 0.85, y: trap.pos.y + trap.facing.y * r * 0.85 };
+}
+
+function live(world: World): Adventurer[] {
+  return world.adventurers.filter((a) => a.alive && !a.leaked);
+}
+
+function fired(world: World, trap: Trap, note?: string) {
+  emit(world, { t: world.tick, type: "trap", trap: trap.id, trapType: trap.type, note });
+}
+
+function stepTrap(world: World, trap: Trap, dt: number): void {
+  const def = TRAPS[trap.type];
+  trap.cooldown = Math.max(0, trap.cooldown - dt);
+  trap.active = Math.max(0, trap.active - dt);
+  const advs = live(world);
+  const ready = trap.cooldown <= 0;
+
+  switch (trap.type) {
+    case "waterPipe": {
+      const c = pipePondCenter(trap);
+      if (ready && advs.some((a) => distance(a.pos, c) <= def.triggerRadius)) {
+        addTerrain(world, "water", c, def.radius, def.duration!, trap.id);
+        trap.cooldown = def.cooldown;
+        fired(world, trap);
+      }
+      break;
+    }
+    case "oilBarrel":
+    case "poisonShroom": {
+      if (ready && advs.some((a) => !a.forced && distance(a.pos, trap.pos) <= def.triggerRadius + a.radius)) {
+        addTerrain(world, trap.type === "oilBarrel" ? "oil" : "poisonCloud", trap.pos, def.radius, def.duration!, trap.id);
+        trap.cooldown = def.cooldown;
+        fired(world, trap);
+      }
+      break;
+    }
+    case "frostVent": {
+      const inside = advs.filter((a) => inCone(trap.pos, trap.facing, def.radius, def.coneHalfAngle!, a.pos, a.radius));
+      if (ready && inside.length > 0) {
+        trap.active = def.duration!;
+        trap.cooldown = def.cooldown;
+        fired(world, trap);
+      }
+      if (trap.active > 0) for (const a of inside) applyStatus(world, a, "cold", TUNING.status.cold, "냉기 분사구");
+      break;
+    }
+    case "crusher": {
+      if (!ready) break;
+      const along = { x: -trap.facing.y, y: trap.facing.x };
+      const width = world.map.def.width;
+      // 판 정면 띠: 가운데(triggerRadius)에 들어오면 발동, 판 폭(radius) 안 전원을 민다
+      const inStrip = (a: Adventurer, half: number) => {
+        const rx = a.pos.x - trap.pos.x;
+        const ry = a.pos.y - trap.pos.y;
+        const al = Math.abs(rx * along.x + ry * along.y);
+        const depth = rx * trap.facing.x + ry * trap.facing.y;
+        return al <= half && depth >= 0 && depth <= width;
+      };
+      if (!advs.some((a) => !a.forced && inStrip(a, def.triggerRadius))) break;
+      const strip = advs.filter((a) => !a.forced && inStrip(a, def.radius));
+      trap.cooldown = def.cooldown;
+      fired(world, trap, `${strip.length}명`);
+      // 함께 밀리는 적끼리는 볼링으로 치지 않는다
+      const batch = strip.map((a) => a.id);
+      for (const a of strip) {
+        dealDamage(world, a, def.damage!, "impact", "압착 벽");
+        if (a.alive) startForced(a, trap.facing, def.pushDistance!, "push", undefined, batch);
+      }
+      break;
+    }
+    case "spring": {
+      if (!ready) break;
+      const a = advs.find((x) => !x.forced && distance(x.pos, trap.pos) <= def.triggerRadius + x.radius);
+      if (!a) break;
+      trap.cooldown = def.cooldown;
+      fired(world, trap);
+      startForced(a, trap.facing, def.pushDistance!, "fling");
+      break;
+    }
+    case "vortex": {
+      const inside = advs.filter((a) => distance(a.pos, trap.pos) <= def.radius);
+      if (ready && inside.length > 0) {
+        trap.active = def.duration!;
+        trap.cooldown = def.cooldown;
+        fired(world, trap, `${inside.length}명`);
+      }
+      if (trap.active > 0) {
+        for (const a of inside) if (!a.forced && !hasStatus(a, "frozen")) a.pull = { center: trap.pos, speed: TUNING.pullSpeed };
+      }
+      break;
+    }
+    case "coil": {
+      if (!ready) break;
+      const inRange = advs.filter((a) => distance(a.pos, trap.pos) <= def.radius);
+      if (inRange.length === 0) break;
+      // 젖은 적 우선, 그다음 가장 가까운 적 (결정적: 같은 거리면 id 순)
+      const wet = inRange.filter((a) => hasStatus(a, "wet"));
+      const pool = wet.length > 0 ? wet : inRange;
+      let target = pool[0];
+      for (const a of pool) if (distance(a.pos, trap.pos) < distance(target.pos, trap.pos)) target = a;
+      trap.cooldown = def.cooldown;
+      fired(world, trap);
+      dealDamage(world, target, def.damage!, "electric", "전기 코일");
+      break;
+    }
+    case "flameTurret": {
+      const inside = advs.filter((a) => inCone(trap.pos, trap.facing, def.radius, def.coneHalfAngle!, a.pos, a.radius));
+      if (inside.length === 0) {
+        trap.active = 0;
+        break;
+      }
+      if (trap.active <= 0) fired(world, trap);
+      trap.active = dt * 2;
+      for (const a of inside) dealDamage(world, a, def.damage! * dt, "fire", "화염 포탑", { silent: true });
+      // 불길에 닿은 가연성 지형 점화
+      for (const t of world.terrain) {
+        if (t.remaining <= 0 || (t.kind !== "oil" && t.kind !== "poisonCloud")) continue;
+        if (circleTouchesCone(trap.pos, trap.facing, def.radius, def.coneHalfAngle!, t.pos, t.radius)) {
+          igniteOverlapping(world, t.pos, 0, "화염 포탑");
+        }
+      }
+      break;
+    }
+    case "mine": {
+      if (trap.spent) break;
+      if (trap.fuse < 0) {
+        if (advs.some((a) => distance(a.pos, trap.pos) <= def.triggerRadius + a.radius)) {
+          trap.fuse = def.fuse!;
+          fired(world, trap, "신관 작동");
+        }
+        break;
+      }
+      trap.fuse -= dt;
+      if (trap.fuse <= 0) {
+        trap.spent = true;
+        const { hits, bonus } = crowdExplosion(world, trap.pos, def.radius, def.damage!, "impact", "지뢰");
+        fired(world, trap, `폭발 ${hits}명 +${Math.round(bonus * 100)}%`);
+      }
+      break;
+    }
+    case "rockfall": {
+      if (trap.fuse < 0) {
+        if (ready && advs.some((a) => distance(a.pos, trap.pos) <= def.triggerRadius)) {
+          trap.fuse = def.fuse!;
+          trap.cooldown = def.cooldown;
+          fired(world, trap, "예고");
+        }
+        break;
+      }
+      trap.fuse -= dt;
+      if (trap.fuse <= 0) {
+        trap.fuse = -1;
+        for (const a of live(world)) {
+          if (distance(a.pos, trap.pos) <= def.radius + a.radius) dealDamage(world, a, def.damage!, "impact", "낙석", { strike: true });
+        }
+      }
+      break;
+    }
+    case "pit":
+      break;
+  }
+}
+
+function applyTerrain(world: World): void {
+  for (const t of world.terrain) {
+    if (t.remaining <= 0) continue;
+    const status: StatusKind | null = t.kind === "water" ? "wet" : t.kind === "oil" ? "oil" : t.kind === "poisonCloud" ? "poison" : null;
+    if (!status) continue;
+    const label = t.kind === "water" ? "물웅덩이" : t.kind === "oil" ? "기름 장판" : "독구름";
+    for (const a of live(world)) {
+      if (distance(a.pos, t.pos) <= t.radius) applyStatus(world, a, status, TUNING.status[status as "wet" | "oil" | "poison"], label);
+    }
+  }
+}
+
+function tickStatuses(world: World, dt: number): void {
+  for (const a of live(world)) {
+    if (hasStatus(a, "poison")) dealDamage(world, a, TUNING.poisonDps * dt, "poison", "독", { silent: true, raw: true });
+    if (hasStatus(a, "burn")) dealDamage(world, a, TUNING.burnDps * dt, "fire", "화상", { silent: true, raw: true });
+    for (const k of Object.keys(a.status) as StatusKind[]) {
+      const v = (a.status[k] ?? 0) - dt;
+      if (v <= 0) delete a.status[k];
+      else a.status[k] = v;
+    }
+  }
+}
+
+/** 1틱 진행 */
+export function step(world: World): void {
+  const dt = DT;
+  world.tick++;
+  world.time = world.tick * dt;
+
+  if (world.chain.timer > 0) {
+    world.chain.timer = Math.max(0, world.chain.timer - dt);
+    if (world.chain.timer === 0) world.chain.count = 0;
+  }
+
+  for (const a of world.adventurers) a.pull = null;
+  for (const trap of world.traps) stepTrap(world, trap, dt);
+  applyTerrain(world);
+  for (const m of world.monsters) stepMonster(world, m, dt);
+
+  for (const a of world.adventurers) {
+    if (!a.alive || a.leaked) continue;
+    if (a.forced) stepForced(world, a, dt);
+    else if (a.pull) stepPull(world, a, dt);
+    else stepAdventurer(world, a, dt);
+  }
+
+  separate(world);
+  for (const a of world.adventurers) {
+    if (!a.alive || a.leaked) continue;
+    if (!a.forced) keepInside(world, a);
+    updateProgress(world, a);
+  }
+
+  tickStatuses(world, dt);
+
+  for (const t of world.terrain) if (t.remaining !== Infinity) t.remaining -= dt;
+  world.terrain = world.terrain.filter((t) => t.remaining > 0);
+}
+
+/** n초 진행 (조기 종료 조건 선택) */
+export function run(world: World, seconds: number, until?: (w: World) => boolean): void {
+  const ticks = Math.round(seconds / DT);
+  for (let i = 0; i < ticks; i++) {
+    step(world);
+    if (until?.(world)) break;
+  }
+}
